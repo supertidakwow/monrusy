@@ -1,0 +1,14 @@
+<service>
+  <id>MonrusyAgent</id>
+  <name>Monrusy Agent</name>
+  <description>Read-only server metrics</description>
+  <executable>%BASE%\monrusy-agent.exe</executable>
+  <arguments>"%BASE%\agent.toml"</arguments>
+  <env name="MONRUSY_TOKEN_FILE" value="%BASE%\agent.key"/>
+  <serviceaccount>
+    <domain>NT AUTHORITY</domain>
+    <user>LocalService</user>
+  </serviceaccount>
+  <onfailure action="restart" delay="10 sec"/>
+  <log mode="none"/>
+</service>

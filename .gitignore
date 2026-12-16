@@ -1,0 +1,6 @@
+/target
+*.db*
+/agent.toml
+/server.toml
+.env
+*.key

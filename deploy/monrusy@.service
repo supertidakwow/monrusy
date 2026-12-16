@@ -1,0 +1,19 @@
+[Unit]
+Description=Monrusy %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=monrusy-%i
+WorkingDirectory=/var/lib/monrusy-%i
+EnvironmentFile=/etc/monrusy/%i.env
+ExecStart=/usr/local/bin/monrusy-%i /etc/monrusy/%i.toml
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

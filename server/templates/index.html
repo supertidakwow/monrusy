@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monrusy · Monitor server</title>
+<script src="/htmx.js" defer></script>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1080px;padding:4vw 3vw;background:#0b111a;color:#e9effb;font:15px/1.6 system-ui}
+header,article,nav{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+header{border-bottom:1px solid #293444;padding-bottom:18px}b{font-size:21px;letter-spacing:-.5px}small,th,time{color:#9db1c9;font-weight:400}
+h1{font-size:clamp(24px,4vw,38px);letter-spacing:-1px}h2{font-size:18px;margin:28px 0 10px}
+section{overflow:auto;border:1px solid #293444;background:#121c29;border-radius:14px;padding:16px}
+table{width:100%;white-space:nowrap;text-align:right;border-collapse:collapse}td,th{padding:10px;font-variant-numeric:tabular-nums}td:first-child,th:first-child{text-align:left}
+tr+tr,article+article{border-top:1px solid #293444}a,.ok{color:#58e5c0}.bad{color:#ffb283}a{text-underline-offset:4px}
+svg{width:100%;background:repeating-linear-gradient(#283546 0 1px,transparent 1px 25%);margin-top:18px}
+button{color:#d7eaff;background:#233b56;border:1px solid #405979;padding:8px 13px;border-radius:8px;cursor:pointer}
+article{padding:10px}output{white-space:pre-wrap;overflow-wrap:anywhere;color:#b9cce4;flex-basis:100%}output:empty{display:none}.htmx-request{opacity:.5}
+</style></head><body hx-headers='{"X-Monrusy":"dashboard"}'>
+<header><b><span class="ok">∿</span> Monrusy</b><small>Monitor server · Pembaruan 15 dtk</small></header>
+<main hx-get="" hx-trigger="every 15s" hx-select="main" hx-swap="outerHTML">
+<h1>{{ online }} dari {{ hosts.len() }} server online <span class="bad">· {{ active }} insiden aktif</span></h1>
+<section>
+{% if hosts.is_empty() %}Menunggu metrik pertama dari agen…{% else %}
+<table><tr><th>Server</th><th>Status</th><th>CPU</th><th>RAM</th><th>Disk</th><th>Trafik</th><th>Uptime</th></tr>
+{% for h in hosts %}{% let m = h.latest.metrics %}
+<tr><td><a href="/?host={{ m.id }}">{{ m.id }}</a> <small>{{ m.os }}</small></td>
+<td>{% if h.online %}<span class="ok">Online</span>{% else %}<span class="bad">Offline</span>{% endif %}</td>
+<td>{{ "{:.1}"|format(m.cpu) }}%</td><td>{{ "{:.1}"|format(m.ram) }}%</td>
+<td>{% if let Some(d) = m.disk %}{{ "{:.1}"|format(d) }}%{% else %}—{% endif %}</td>
+<td>{{ m.bytes_sec }} B/s</td><td>{{ m.uptime / 60 }} min</td></tr>{% endfor %}</table>{% endif %}</section>
+{% if !hosts.is_empty() %}
+<h2>{{ selected }} · 120 sampel terakhir</h2>
+<section><nav><small>0–100% · Terbaru di kanan</small><div class="ok">CPU　<span style="color:#97acff">RAM</span>　<span class="bad">Disk</span></div></nav>
+<svg viewBox="0 0 600 101" fill="none" stroke-width="1.6" aria-label="Grafik penggunaan server">
+<polyline stroke="#58e5c0" points="{{ lines[0] }}"/><polyline stroke="#97acff" points="{{ lines[1] }}"/><polyline stroke="#ffb283" points="{{ lines[2] }}"/></svg></section>{% endif %}
+<nav><h2>Riwayat insiden</h2><small>Analisis sesuai permintaan · {{ ai_label }}</small></nav><section>
+{% for i in incidents %}
+<article><strong>#{{ i.id }} · {{ i.host }} / {{ i.kind }}</strong>
+{% if i.closed.is_none() %}<span class="bad">Aktif</span>{% else %}<span class="ok">Pulih</span>{% endif %}
+<time data-ts="{{ i.opened }}">{{ i.opened }}</time>
+<button hx-post="/api/v1/incidents/{{ i.id }}/analyze" hx-select="unset" hx-swap="innerHTML" hx-target="#a{{ i.id }}">Analisis AI</button>
+<output id="a{{ i.id }}" hx-preserve></output></article>
+{% else %}<small>Belum ada insiden.</small>{% endfor %}</section></main>
+<script>
+function dates(){document.querySelectorAll('time').forEach(el=>el.textContent=new Date(+el.dataset.ts*1000).toLocaleString('id-ID'))}
+dates();document.addEventListener('htmx:afterSwap',dates)
+</script></body></html>

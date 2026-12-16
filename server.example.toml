@@ -1,0 +1,22 @@
+database = "sqlite://monrusy.db?mode=rwc"
+port = 8080
+# ollama | openai | openrouter | custom | compatible
+provider = "ollama"
+# Untuk provider = "custom", aktifkan tiga opsi ini dan ubah model di bawah.
+# provider_name = "Gateway Saya"
+# api_base_url = "https://gateway.example.com/v1"
+# api_key_env = "GATEWAY_API_KEY"
+ollama_url = "http://127.0.0.1:11434"
+model = "qwen2.5:3b"
+
+[agents]
+node01 = "NODE01_TOKEN"
+
+[rules]
+cpu = 90
+cpu_seconds = 300
+ram = 90
+ram_seconds = 180
+disk = 85
+offline_seconds = 60
+sigma = 3
