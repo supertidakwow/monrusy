@@ -10,6 +10,7 @@ monrusy-common.workspace=true
 toml.workspace=true
 anyhow.workspace=true
 sysinfo="0.35"
+monrusy-services={path="../services"}
 
 [target.'cfg(not(windows))'.dependencies]
 reqwest.workspace=true

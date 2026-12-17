@@ -7,14 +7,35 @@ struct Bot {
     base: String,
     chat: i64,
 }
-pub fn start(app: Shared) -> Result<()> {
-    let Ok(token) = env::var("TELEGRAM_BOT_TOKEN") else {
+pub fn start(app: Shared, doctor: bool) -> Result<()> {
+    let tg = app.cfg.telegram.as_ref();
+    if tg.is_some_and(|t| !t.enabled) {
+        return Ok(());
+    }
+    let name = tg
+        .and_then(|t| t.token_env.as_deref())
+        .unwrap_or("TELEGRAM_BOT_TOKEN");
+    let Ok(token) = env::var(name) else {
+        ensure!(tg.is_none(), "atur {name}");
         return Ok(());
     };
-    let chat = env::var("TELEGRAM_CHAT_ID")?.parse()?;
+    ensure!(!token.trim().is_empty(), "empty Telegram token");
+    let chat = tg
+        .and_then(|t| t.chat_id)
+        .or_else(|| env::var("TELEGRAM_CHAT_ID").ok()?.parse().ok())
+        .or_else(|| tg?.admin_ids.first().copied())
+        .ok_or_else(|| anyhow::anyhow!("Telegram chat ID diperlukan"))?;
+    ensure!(
+        chat != 0 && (chat > 0 || tg.is_some_and(|t| !t.admin_ids.is_empty())),
+        "Group chat needs admin_ids"
+    );
+    if doctor {
+        return Ok(());
+    }
     let bot = Arc::new(Bot {
         app,
         client: reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(35))
             .build()?,
         base: format!("https://api.telegram.org/bot{token}"),
@@ -89,24 +110,321 @@ impl Bot {
         let updates = self
             .api(
                 "getUpdates",
-                json!({"offset":offset,"timeout":25,"allowed_updates":["message"]}),
+                json!({"offset":offset,"timeout":25,"allowed_updates":["message","callback_query"]}),
             )
             .await?;
-        for u in updates["result"].as_array().unwrap_or(&vec![]) {
+        for u in updates["result"]
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("invalid updates"))?
+        {
             *offset = u["update_id"].as_i64().unwrap_or_default() + 1;
-            let msg = &u["message"];
-            if msg["chat"]["id"] != self.chat {
+            let callback = &u["callback_query"];
+            let (msg, user, text) = if callback.is_object() {
+                (&callback["message"], &callback["from"], &callback["data"])
+            } else {
+                (&u["message"], &u["message"]["from"], &u["message"]["text"])
+            };
+            let Some(admin) = user["id"].as_i64() else {
+                continue;
+            };
+            let admins = self
+                .app
+                .cfg
+                .telegram
+                .as_ref()
+                .map(|t| t.admin_ids.as_slice())
+                .unwrap_or_default();
+            let allowed = if admins.is_empty() {
+                admin == self.chat && self.chat > 0
+            } else {
+                admins.contains(&admin)
+            };
+            if !allowed || msg["chat"]["id"] != self.chat || user["is_bot"] == true {
                 continue;
             }
-            if let Some(text) = msg["text"].as_str() {
-                let response = self
-                    .command(text)
-                    .await
-                    .unwrap_or_else(|_| "Analisis atau data tidak tersedia.".into());
-                self.send(&response).await?;
+            if callback.is_object() {
+                let _ = self
+                    .api(
+                        "answerCallbackQuery",
+                        json!({"callback_query_id":callback["id"]}),
+                    )
+                    .await;
+            }
+            if let Some(text) = text.as_str() {
+                let response = self.handle(admin, text).await.unwrap_or_else(|_| {
+                    "Permintaan gagal. Periksa perintah, pengaturan, atau provider.".into()
+                });
+                if !response.is_empty() {
+                    self.send(&response).await?;
+                }
             }
         }
         Ok(())
+    }
+    async fn menu(&self, title: &str, rows: &[&[(&str, &str)]]) -> Result<String> {
+        let keys: Vec<Vec<Value>> = rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|(label, data)| json!({"text":label,"callback_data":data}))
+                    .collect()
+            })
+            .collect();
+        self.api(
+            "sendMessage",
+            json!({"chat_id":self.chat,"text":title,"reply_markup":{"inline_keyboard":keys}}),
+        )
+        .await?;
+        Ok(String::new())
+    }
+    async fn server_menu(&self) -> Result<String> {
+        let hosts = self.app.hosts().await?;
+        let mut ids = self.app.cfg.agents.keys().collect::<Vec<_>>();
+        ids.sort();
+        for chunk in ids.chunks(25) {
+            let mut keyboard = vec![];
+            let mut title = "Pilih server atau gunakan /select ID".to_owned();
+            for &id in chunk {
+                let state = match hosts.iter().find(|h| h.latest.metrics.id == *id) {
+                    Some(h) if h.online => "Online",
+                    Some(_) => "Offline",
+                    None => "Menunggu",
+                };
+                let data = format!("/select {id}");
+                if data.len() <= 64 {
+                    keyboard.push(vec![
+                        json!({"text":format!("{id} · {state}"),"callback_data":data}),
+                    ]);
+                } else {
+                    title.push_str(&format!("\n{id} · {state}"));
+                }
+            }
+            self.api("sendMessage",json!({"chat_id":self.chat,"text":title,"reply_markup":{"inline_keyboard":keyboard}})).await?;
+        }
+        Ok(String::new())
+    }
+
+    async fn handle(&self, admin: i64, text: &str) -> Result<String> {
+        let args: Vec<_> = text.split_whitespace().collect();
+        let app = &self.app;
+        let db = &app.db;
+        match args.as_slice() {
+            ["/servers"] if app.cfg.id.is_some() => return self.command(text).await,
+            ["/servers"] => return self.server_menu().await,
+            ["/alerts"] | ["/analyze", _] => return self.command(text).await,
+            ["/select", host] if app.cfg.agents.contains_key(*host) => {
+                sqlx::query("INSERT OR REPLACE INTO selections VALUES(?,?)")
+                    .bind(admin)
+                    .bind(host)
+                    .execute(db)
+                    .await?;
+                return self
+                    .menu(
+                        &format!("Server aktif · {host}"),
+                        &[&[("Menu", "/start"), ("Status", "/status")]],
+                    )
+                    .await;
+            }
+            ["/confirm" | "/cancel", id] => {
+                let yes = args[0] == "/confirm";
+                let Some(host) = app.confirm(admin, id, yes).await? else {
+                    return Ok("Konfirmasi tidak berlaku.".into());
+                };
+                return Ok(format!(
+                    "{host} · {}",
+                    if yes {
+                        "restart dijadwalkan"
+                    } else {
+                        "dibatalkan"
+                    }
+                ));
+            }
+            ["/usage"] => {
+                let (count, tokens, unknown): (i64, i64, i64) = sqlx::query_as(
+                    "SELECT COUNT(*),COALESCE(SUM(tokens),0),COUNT(*)-COUNT(tokens) FROM usage",
+                )
+                .fetch_one(db)
+                .await?;
+                return Ok(format!(
+                    "{count} respons AI · {tokens} token dilaporkan · {unknown} tanpa data token"
+                ));
+            }
+            ["/status", host]
+                if app.cfg.id.as_deref() == Some(*host) || app.cfg.agents.contains_key(*host) =>
+            {
+                return self.command(text).await;
+            }
+            _ => {}
+        }
+        let host = if let Some(id) = &app.cfg.id {
+            id.clone()
+        } else {
+            let selected: Option<String> =
+                sqlx::query_scalar("SELECT host FROM selections WHERE admin=?")
+                    .bind(admin)
+                    .fetch_optional(db)
+                    .await?;
+            match selected.filter(|id| app.cfg.agents.contains_key(id)) {
+                Some(id) => id,
+                None if app.cfg.agents.len() == 1 => app.cfg.agents.keys().next().unwrap().clone(),
+                None => return self.server_menu().await,
+            }
+        };
+        let status = self.command(&format!("/status {host}")).await?;
+        let action = match args.as_slice() {
+            ["/start" | "/menu"] => {
+                return self
+                    .menu(
+                        &format!("Monrusy · {host}\n{status}"),
+                        &[
+                            &[("Resources", "/resources"), ("Services", "/services")],
+                            &[("Alerts", "/alerts"), ("History", "/history")],
+                            &[("AI", "/ai"), ("Settings", "/settings")],
+                            &[("Refresh", "/start"), ("Servers", "/servers")],
+                        ],
+                    )
+                    .await;
+            }
+            ["/resources"] => {
+                return self
+                    .menu(
+                        &status,
+                        &[
+                            &[("CPU", "/cpu"), ("RAM", "/ram"), ("Top", "/top")],
+                            &[
+                                ("Disk", "/disk"),
+                                ("Network", "/network"),
+                                ("Uptime", "/uptime"),
+                            ],
+                        ],
+                    )
+                    .await;
+            }
+            ["/ai"] => {
+                return self
+                    .menu(
+                        "Analisis sesuai permintaan. Gunakan /ask pertanyaan atau /analyze ID",
+                        &[&[("Diagnosis AI", "/diagnose"), ("Usage", "/usage")]],
+                    )
+                    .await;
+            }
+            ["/settings"] => {
+                return self
+                    .menu(
+                        &format!("{host} · /rules cpu 85 · /rules ram 90 · /rules disk 80"),
+                        &[
+                            &[("Rules", "/rules"), ("Audit", "/audit")],
+                            &[("Mute 30m", "/mute 30m"), ("Unmute", "/unmute")],
+                        ],
+                    )
+                    .await;
+            }
+            ["/status"] => return Ok(status),
+            ["/cpu" | "/ram" | "/uptime"] => {
+                let Some(sample) = app.history(&host, 1).await?.pop() else {
+                    return Ok(status);
+                };
+                let m = sample.metrics;
+                let line = match args[0] {
+                    "/cpu" => format!("CPU {:.2}%", m.cpu),
+                    "/ram" => format!("RAM {:.2}%", m.ram),
+                    _ => format!("Uptime {}h {}m", m.uptime / 3600, m.uptime / 60 % 60),
+                };
+                return Ok(format!("{host} · {line} · {}s lalu", now() - sample.at));
+            }
+            ["/top"] => Action::Top,
+            ["/disk"] => Action::Disk,
+            ["/network"] => Action::Network,
+            ["/services"] => {
+                if app.cfg.id.is_some() && app.cfg.services.enabled {
+                    let rows=app.cfg.services.allowed.iter().filter(|s|s.len()<=55).take(24).map(|name|vec![
+                        json!({"text":name,"callback_data":format!("/service {name}")}),
+                        json!({"text":"Restart","callback_data":format!("/restart {name}")})
+                    ]).collect::<Vec<_>>();
+                    if !rows.is_empty() {
+                        self.api("sendMessage",json!({"chat_id":self.chat,"text":format!("Layanan · {host}"),"reply_markup":{"inline_keyboard":rows}})).await?;
+                    }
+                }
+                Action::Services
+            }
+            ["/service", name] if monrusy_services::valid(name) => Action::Status(name.to_string()),
+            ["/restart", name] if monrusy_services::valid(name) => {
+                if app.cfg.id.is_some() && app.cfg.services.check(name).is_err() {
+                    return Ok("Layanan tidak diizinkan".into());
+                }
+                let id = app
+                    .queue(admin, &host, Action::Restart(name.to_string()))
+                    .await?;
+                return self
+                    .menu(
+                        &format!(
+                            "Restart {name} di {host}? Layanan akan terputus. Berlaku 60 detik."
+                        ),
+                        &[&[
+                            ("Konfirmasi", &format!("/confirm {id}")),
+                            ("Batal", &format!("/cancel {id}")),
+                        ]],
+                    )
+                    .await;
+            }
+            ["/rules"] | ["/rules", _, _] | ["/mute", _] | ["/unmute"] => {
+                return app.settings(admin, &host, &args).await;
+            }
+            ["/history"] => {
+                let data = app.history(&host, 120).await?;
+                if data.is_empty() {
+                    return Ok(status);
+                }
+                let n = data.len() as f64;
+                let cpu = data.iter().map(|s| s.metrics.cpu).sum::<f64>() / n;
+                let ram = data.iter().map(|s| s.metrics.ram).sum::<f64>() / n;
+                let peak = data.iter().map(|s| s.metrics.cpu).fold(0., f64::max);
+                return Ok(format!(
+                    "{host} · {n} sampel · rata-rata CPU {cpu:.1}% RAM {ram:.1}% · puncak CPU {peak:.1}%"
+                ));
+            }
+            ["/incidents"] => {
+                let lines = app
+                    .incidents()
+                    .await?
+                    .into_iter()
+                    .filter(|i| i.host == host)
+                    .take(20)
+                    .map(|i| {
+                        format!(
+                            "#{} {} · {}",
+                            i.id,
+                            i.kind,
+                            if i.closed.is_none() { "aktif" } else { "pulih" }
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                return Ok(format!(
+                    "{host} · {} insiden terbaru\n{}",
+                    lines.len(),
+                    lines.join("\n")
+                ));
+            }
+            ["/audit"] => {
+                let lines:Vec<String>=sqlx::query_scalar("SELECT at||' · '||admin||' · '||event FROM audit WHERE host=? ORDER BY rowid DESC LIMIT 20").bind(&host).fetch_all(db).await?;
+                return Ok(format!("Audit {host}\n{}", lines.join("\n")));
+            }
+            ["/diagnose"] => return app.ask(&host, "Diagnosis kondisi saat ini").await,
+            ["/ask", q @ ..] if !q.is_empty() => return app.ask(&host, &q.join(" ")).await,
+            _ => {
+                return Ok(concat!(
+                    "/start /servers /select ID /status /alerts /history /incidents ",
+                    "/settings /services /service NAMA /restart NAMA /analyze ID /ask pertanyaan"
+                )
+                .into());
+            }
+        };
+        let service_list = matches!(&action, Action::Services);
+        app.queue(admin, &host, action).await?;
+        if service_list {
+            return Ok(format!("{host} · /service NAMA · /restart NAMA"));
+        }
+        Ok(format!("{host} · permintaan diterima"))
     }
     async fn command(&self, text: &str) -> Result<String> {
         let args: Vec<_> = text.split_whitespace().collect();
@@ -183,8 +501,9 @@ async fn chat_filter_and_delivery() -> Result<()> {
             "/getUpdates",
             post(|| async {
                 Json(json!({"ok":true,"result":[
-                {"update_id":1,"message":{"chat":{"id":7},"text":"/analyze 1"}},
-                {"update_id":2,"message":{"chat":{"id":42},"text":"/alerts"}}
+                {"update_id":0,"message":{"from":{"id":42},"chat":{"id":7},"text":"/alerts"}},
+                {"update_id":1,"message":{"from":{"id":7},"chat":{"id":42},"text":"/alerts"}},
+                {"update_id":2,"message":{"from":{"id":42},"chat":{"id":42},"text":"/alerts"}}
                 ]}))
             }),
         )
@@ -211,5 +530,52 @@ async fn chat_filter_and_delivery() -> Result<()> {
     assert!(msgs[1]["text"].as_str().unwrap().contains("ALERT #1"));
     assert!(bot.command("/servers").await?.contains("node0"));
     assert!(bot.command("/status node0").await?.contains("99.0%"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn menu_and_private_confirmation() -> Result<()> {
+    let mut app = crate::tests::fixture().await;
+    let cfg = &mut Arc::get_mut(&mut app).unwrap().cfg;
+    cfg.id = Some("node0".into());
+    cfg.services.enabled = true;
+    cfg.services.allowed = vec!["demo".into()];
+    app.record(&crate::tests::metrics(), now()).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let bot = Bot {
+        app,
+        chat: 42,
+        base: format!("http://{}", listener.local_addr()?),
+        client: reqwest::Client::new(),
+    };
+    let (send, mut recv) = tokio::sync::mpsc::channel(4);
+    let mock = Router::new().route(
+        "/sendMessage",
+        post(move |Json(payload): Json<Value>| async move {
+            send.send(payload).await.unwrap();
+            Json(json!({"ok":true}))
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    bot.handle(42, "/start").await?;
+    assert_eq!(
+        recv.recv().await.unwrap()["reply_markup"]["inline_keyboard"][0][1]["callback_data"],
+        "/services"
+    );
+    assert!(
+        bot.handle(42, "/restart denied")
+            .await?
+            .contains("tidak diizinkan")
+    );
+    bot.handle(42, "/restart demo").await?;
+    let msg = recv.recv().await.unwrap();
+    let cb = msg["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+        .as_str()
+        .unwrap();
+    assert!(bot.handle(7, cb).await?.contains("tidak berlaku"));
+    assert!(bot.app.take("node0").await?.is_none());
+    assert!(bot.handle(42, cb).await?.contains("dijadwalkan"));
+    assert!(bot.handle(42, cb).await?.contains("tidak berlaku"));
+    assert!(matches!(bot.app.take("node0").await?.unwrap().action,Action::Restart(n) if n=="demo"));
     Ok(())
 }

@@ -1,0 +1,14 @@
+<service>
+  <id>Monrusy</id>
+  <name>Monrusy</name>
+  <description>Monrusy monitoring</description>
+  <executable>%BASE%\monrusy.exe</executable>
+  <arguments>start "%BASE%\monrusy.toml"</arguments>
+  <workingdirectory>%ProgramData%\Monrusy\state</workingdirectory>
+  <serviceaccount>
+    <domain>NT AUTHORITY</domain>
+    <user>LocalService</user>
+  </serviceaccount>
+  <onfailure action="restart" delay="10 sec"/>
+  <log mode="none"/>
+</service>

@@ -2,7 +2,7 @@ use super::*;
 use rig::{
     agent::AgentBuilder,
     client::CompletionClient,
-    completion::Prompt,
+    completion::{AssistantContent, Completion, CompletionResponse},
     providers::{ollama, openai},
 };
 
@@ -96,7 +96,7 @@ impl Config {
         Ok(())
     }
 
-    async fn generate(&self, prompt: String) -> Result<String> {
+    async fn generate(&self, prompt: String) -> Result<(String, Option<i64>)> {
         self.check_ai()?;
         let endpoint = self.endpoint()?;
         if self.provider == Provider::Ollama {
@@ -106,7 +106,7 @@ impl Config {
                 .preamble(INSTRUCTIONS)
                 .additional_params(json!({"num_predict":512,"think":false}))
                 .build();
-            return Ok(agent.prompt(prompt).await?);
+            return answer(agent.completion(prompt, vec![]).await?.send().await?);
         }
         let key = self
             .api_key
@@ -130,14 +130,84 @@ impl Config {
             .preamble(INSTRUCTIONS)
             .additional_params(limit)
             .build();
-        Ok(agent.prompt(prompt).await?)
+        answer(agent.completion(prompt, vec![]).await?.send().await?)
     }
 }
 
+fn answer<T>(response: CompletionResponse<T>) -> Result<(String, Option<i64>)> {
+    let total = response.usage.total_tokens;
+    let text = response
+        .choice
+        .into_iter()
+        .filter_map(|c| match c {
+            AssistantContent::Text(t) => Some(t.text),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    ensure!(!text.trim().is_empty(), "empty");
+    Ok((text, (total > 0).then_some(total as i64)))
+}
 impl App {
+    async fn infer(&self, prompt: String) -> Result<String> {
+        let (answer, tokens) =
+            tokio::time::timeout(Duration::from_secs(90), self.cfg.generate(prompt)).await??;
+        sqlx::query("INSERT INTO usage VALUES(?,?)")
+            .bind(now())
+            .bind(tokens)
+            .execute(&self.db)
+            .await?;
+        Ok(answer)
+    }
+    pub async fn ask(&self, host: &str, question: &str) -> Result<String> {
+        if !self.cfg.ai_enabled {
+            return Ok("AI dinonaktifkan".into());
+        }
+        ensure!(
+            question.chars().count() <= 500,
+            "pertanyaan terlalu panjang"
+        );
+        let _guard = self.ai.lock().await;
+        let Some(mut s) = self.history(host, 1).await?.pop() else {
+            return Ok("Belum ada sampel".into());
+        };
+        s.metrics.id.clear();
+        let prompt = format!(
+            "Pertanyaan: {question}. Metrik terbaru: {}",
+            serde_json::to_string(&s.metrics)?
+        );
+        let key = json!([
+            self.cfg.provider_label(),
+            self.cfg.endpoint()?,
+            self.cfg.model,
+            host,
+            s.at,
+            prompt
+        ])
+        .to_string();
+        if let Some(cached) = sqlx::query_scalar("SELECT answer FROM answers WHERE request=?")
+            .bind(&key)
+            .fetch_optional(&self.db)
+            .await?
+        {
+            return Ok(cached);
+        }
+        let text = self.infer(prompt).await?;
+        sqlx::query("INSERT INTO answers VALUES(?,?,?)")
+            .bind(key)
+            .bind(&text)
+            .bind(now())
+            .execute(&self.db)
+            .await?;
+        Ok(text)
+    }
+
     pub async fn analyze(&self, id: i64) -> Result<String> {
         let _guard = self.ai.lock().await;
         let cfg = &self.cfg;
+        if !cfg.ai_enabled {
+            return Ok("AI dinonaktifkan".into());
+        }
         let provider = cfg.provider_label();
         let endpoint = cfg.endpoint()?;
         let (kind, snapshot, cached): (String, String, Option<String>) = sqlx::query_as(
@@ -160,7 +230,7 @@ impl App {
         let prompt = format!(
             "Insiden {kind}. Persentase CPU, RAM, disk, uptime dalam detik dan trafik byte/detik. {sample}"
         );
-        let answer = tokio::time::timeout(Duration::from_secs(90), cfg.generate(prompt)).await??;
+        let answer = self.infer(prompt).await?;
         ensure!(!answer.trim().is_empty(), "Empty response");
         sqlx::query(
             "INSERT INTO analyses(incident,provider,endpoint,model,answer) VALUES(?,?,?,?,?)",

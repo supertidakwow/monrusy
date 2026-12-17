@@ -1034,11 +1034,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "monrusy"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "monrusy-server",
+ "tokio",
+]
+
+[[package]]
 name = "monrusy-agent"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "monrusy-common",
+ "monrusy-services",
  "reqwest",
  "serde",
  "sysinfo",
@@ -1061,7 +1071,9 @@ dependencies = [
  "askama",
  "axum",
  "base64 0.22.1",
+ "monrusy-agent",
  "monrusy-common",
+ "monrusy-services",
  "reqwest",
  "rig-core",
  "serde",
@@ -1070,6 +1082,15 @@ dependencies = [
  "subtle",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "monrusy-services"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "tokio",
 ]
 
 [[package]]

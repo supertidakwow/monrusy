@@ -1,7 +1,7 @@
 use super::*;
 use sqlx::{SqliteConnection, sqlite::SqlitePoolOptions};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Rules {
     pub cpu: f64,
@@ -116,9 +116,9 @@ async fn transition(
             format!("{status} · {id} · {kind}")
         };
         eprintln!("{msg}");
-        sqlx::query("INSERT INTO notifications(message,at) VALUES(?,?)")
+        sqlx::query("INSERT INTO notifications(message,at) SELECT ?,? WHERE NOT EXISTS (SELECT 1 FROM settings WHERE host=? AND muted>?)")
             .bind(msg)
-            .bind(t)
+            .bind(t).bind(id).bind(t)
             .execute(c)
             .await?;
     }
@@ -133,7 +133,19 @@ impl App {
                 .bind(&m.id)
                 .fetch_optional(&mut *tx)
                 .await?;
-        let r = &self.cfg.rules;
+        let mut r = self.cfg.rules.clone();
+        if let Some((cpu, ram, disk)) =
+            sqlx::query_as::<_, (Option<f64>, Option<f64>, Option<f64>)>(
+                "SELECT cpu,ram,disk FROM settings WHERE host=?",
+            )
+            .bind(&m.id)
+            .fetch_optional(&mut *tx)
+            .await?
+        {
+            r.cpu = cpu.unwrap_or(r.cpu);
+            r.ram = ram.unwrap_or(r.ram);
+            r.disk = disk.unwrap_or(r.disk);
+        }
         let mut state: Tracker = match old {
             Some((last, json)) if t - last < r.offline_seconds => serde_json::from_str(&json)?,
             _ => Tracker::default(),
@@ -179,20 +191,32 @@ impl App {
     }
     pub async fn sweep(&self, t: i64) -> Result<()> {
         let mut tx = self.db.begin().await?;
-        let stale: Vec<(String, String)> =
-            sqlx::query_as("SELECT id,data FROM hosts WHERE last<=?")
-                .bind(t - self.cfg.rules.offline_seconds)
-                .fetch_all(&mut *tx)
+        if self.cfg.id.is_none() {
+            let stale: Vec<(String, String)> =
+                sqlx::query_as("SELECT id,data FROM hosts WHERE last<=?")
+                    .bind(t - self.cfg.rules.offline_seconds)
+                    .fetch_all(&mut *tx)
+                    .await?;
+            for (id, data) in stale {
+                transition(&mut tx, &id, "Offline", true, t, &data).await?;
+            }
+        }
+        let expired:Vec<String>=sqlx::query_scalar("UPDATE tasks SET state='expired' WHERE (state='ready' AND expires<=?) OR (state='claimed' AND expires+40<=?) RETURNING host").bind(t).bind(t).fetch_all(&mut *tx).await?;
+        for h in expired {
+            sqlx::query("INSERT INTO notifications VALUES(?,?)")
+                .bind(format!("{h} · waktu tugas habis, hasil belum diketahui"))
+                .bind(t)
+                .execute(&mut *tx)
                 .await?;
-        for (id, data) in stale {
-            transition(&mut tx, &id, "Offline", true, t, &data).await?;
         }
         for query in [
+            "DELETE FROM tasks WHERE expires<?",
+            "DELETE FROM answers WHERE at<?",
             "DELETE FROM samples WHERE at<?",
             "DELETE FROM notifications WHERE at<?",
         ] {
             sqlx::query(query)
-                .bind(t - 604800)
+                .bind(t - self.cfg.monitoring.retention_days * 86400)
                 .execute(&mut *tx)
                 .await?;
         }
@@ -245,5 +269,59 @@ impl App {
                 closed,
             })
             .collect())
+    }
+}
+
+impl App {
+    pub async fn settings(&self, admin: i64, host: &str, args: &[&str]) -> Result<String> {
+        let mut tx = self.db.begin().await?;
+        sqlx::query("INSERT OR IGNORE INTO settings(host) VALUES(?)")
+            .bind(host)
+            .execute(&mut *tx)
+            .await?;
+        match args {
+            ["/rules"] => {}
+            ["/rules", metric @ ("cpu" | "ram" | "disk"), value] => {
+                let v: f64 = value.parse()?;
+                ensure!((0.0..=100.).contains(&v), "threshold");
+                sqlx::query(&format!("UPDATE settings SET {metric}=? WHERE host=?"))
+                    .bind(v)
+                    .bind(host)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            ["/mute", _] | ["/unmute"] => {
+                let until = if args.len() == 1 {
+                    0
+                } else {
+                    let mins: i64 = args[1].trim_end_matches('m').parse()?;
+                    ensure!((1..=1440).contains(&mins), "1–1440 min");
+                    now() + mins * 60
+                };
+                sqlx::query("UPDATE settings SET muted=? WHERE host=?")
+                    .bind(until)
+                    .bind(host)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            _ => return Ok("/rules cpu|ram|disk 0–100 · /mute 30m · /unmute".into()),
+        }
+        if args != ["/rules"] {
+            tasks::audit(&mut tx, admin, host, &args.join(" ")).await?;
+        }
+        let (cpu, ram, disk, until): (Option<f64>, Option<f64>, Option<f64>, i64) =
+            sqlx::query_as("SELECT cpu,ram,disk,muted FROM settings WHERE host=?")
+                .bind(host)
+                .fetch_one(&mut *tx)
+                .await?;
+        tx.commit().await?;
+        let r = &self.cfg.rules;
+        Ok(format!(
+            "{host} · CPU {}% RAM {}% Disk {}% · mute {}s",
+            cpu.unwrap_or(r.cpu),
+            ram.unwrap_or(r.ram),
+            disk.unwrap_or(r.disk),
+            (until - now()).max(0)
+        ))
     }
 }

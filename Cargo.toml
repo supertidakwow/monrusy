@@ -1,6 +1,6 @@
 [workspace]
 resolver="2"
-members=["agent","common","server"]
+members=["agent","common","server","services","cli"]
 
 [workspace.dependencies]
 monrusy-common={path="common"}

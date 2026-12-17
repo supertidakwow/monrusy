@@ -1,0 +1,26 @@
+mode = "standalone"
+id = "node01"
+database = "sqlite://monrusy-local.db?mode=rwc"
+
+[telegram]
+enabled = false
+token_env = "TELEGRAM_BOT_TOKEN"
+admin_ids = []
+
+[ai]
+enabled = false
+provider = "ollama"
+model = "qwen2.5:3b"
+
+[monitoring]
+interval_seconds = 15
+retention_days = 7
+
+[rules]
+cpu = 90
+ram = 90
+disk = 85
+
+[services]
+enabled = false
+allowed = []

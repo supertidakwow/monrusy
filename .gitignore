@@ -4,3 +4,7 @@
 /server.toml
 .env
 *.key
+
+/monrusy.toml
+monrusy-receipts/
+*.env

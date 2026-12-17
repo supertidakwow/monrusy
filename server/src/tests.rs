@@ -137,7 +137,7 @@ async fn cloud_key_privacy_and_model_cache() -> Result<()> {
         let body=v.to_string();
         assert!(!body.contains("node0") && !body.contains("fake-test-key"));
         assert!(body.contains("Disk"));
-        Json(json!({"id":"1","object":"chat.completion","created":1,"model":v["model"],
+        Json(json!({"id":"1","object":"chat.completion","usage":{"prompt_tokens":10,"total_tokens":15},"created":1,"model":v["model"],
         "choices":[{"index":0,"message":{"role":"assistant","content":v["model"]},"finish_reason":"stop"}]}))
     }));
     tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
@@ -151,7 +151,15 @@ async fn cloud_key_privacy_and_model_cache() -> Result<()> {
     assert_eq!(app.analyze(1).await?, "test-a");
     Arc::get_mut(&mut app).unwrap().cfg.model = "test-b".into();
     assert_eq!(app.analyze(1).await?, "test-b");
-    assert_eq!(calls.load(SeqCst), 2);
+    assert_eq!(app.ask("node0", "Disk?").await?, "test-b");
+    assert_eq!(app.ask("node0", "Disk?").await?, "test-b");
+    assert_eq!(calls.load(SeqCst), 3);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT SUM(tokens) FROM usage")
+            .fetch_one(&app.db)
+            .await?,
+        45
+    );
     Ok(())
 }
 
@@ -198,5 +206,72 @@ fn custom_provider_settings() -> Result<()> {
     assert!(cfg.check_ai().is_err());
     cfg.provider = ai::Provider::OpenAI;
     assert_eq!(cfg.key_name(), Some("OPENAI_API_KEY"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_confirmation_is_single_use_and_bound_to_machine_and_admin() -> Result<()> {
+    let app = fixture().await;
+    let job = Action::Restart("example".into());
+    let id = app.queue(42, "node1", job.clone()).await?;
+    assert!(app.take("node1").await?.is_none());
+    assert!(app.confirm(7, &id, true).await?.is_none());
+    assert_eq!(app.confirm(42, &id, true).await?.as_deref(), Some("node1"));
+    assert!(app.confirm(42, &id, true).await?.is_none());
+    assert!(app.take("node0").await?.is_none());
+    let (a, b) = tokio::join!(app.take("node1"), app.take("node1"));
+    assert_eq!(a?.is_some() as u8 + b?.is_some() as u8, 1);
+    let report = || Report {
+        id: id.clone(),
+        result: "test result".into(),
+    };
+    assert!(!app.finish("node2", report()).await?);
+    assert!(app.finish("node1", report()).await?);
+    assert!(!app.finish("node1", report()).await?);
+    let id = app.queue(42, "node1", job.clone()).await?;
+    assert!(app.confirm(42, &id, false).await?.is_some());
+    assert!(app.confirm(42, &id, true).await?.is_none());
+    let id = app.queue(42, "node1", job).await?;
+    sqlx::query("UPDATE tasks SET expires=0")
+        .execute(&app.db)
+        .await?;
+    assert!(app.confirm(42, &id, true).await?.is_none());
+    assert!(app.take("node1").await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_mute_and_overrides_keep_monitoring() -> Result<()> {
+    let mut app = fixture().await;
+    let cfg = &mut Arc::get_mut(&mut app).unwrap().cfg;
+    cfg.id = Some("node0".into());
+    cfg.ai_enabled = false;
+    let sample = metrics();
+    let t = now();
+    app.settings(42, "node0", &["/rules", "disk", "40"]).await?;
+    app.settings(42, "node0", &["/mute", "30m"]).await?;
+    app.record(&sample, t).await?;
+    app.sweep(t + 70).await?;
+    let incidents = app.incidents().await?;
+    assert_eq!(incidents.len(), 1);
+    assert_eq!(incidents[0].kind, "Disk");
+    assert_eq!(app.history("node0", 1).await?.len(), 1);
+    assert_eq!(app.ask("node0", "status").await?, "AI dinonaktifkan");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM notifications")
+            .fetch_one(&app.db)
+            .await?,
+        0
+    );
+    app.settings(42, "node0", &["/unmute"]).await?;
+    app.settings(42, "node0", &["/rules", "disk", "90"]).await?;
+    app.record(&sample, t + 80).await?;
+    assert!(app.incidents().await?[0].closed.is_some());
+    assert!(
+        sqlx::query_scalar::<_, String>("SELECT message FROM notifications")
+            .fetch_one(&app.db)
+            .await?
+            .contains("PULIH")
+    );
     Ok(())
 }

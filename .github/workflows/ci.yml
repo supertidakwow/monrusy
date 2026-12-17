@@ -17,3 +17,12 @@ jobs:
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --workspace --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monrusy-${{ matrix.os }}
+          path: |
+            target/release/monrusy
+            target/release/monrusy.exe
+            *.example.toml
+            deploy/
+            README.md

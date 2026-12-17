@@ -27,3 +27,32 @@ pub fn valid_id(id: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
 }
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Task {
+    pub id: String,
+    pub host: String,
+    pub action: Action,
+    pub expires: i64,
+}
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Top,
+    Disk,
+    Network,
+    Services,
+    Status(String),
+    Restart(String),
+}
+#[derive(Serialize, Deserialize)]
+pub struct Report {
+    pub id: String,
+    pub result: String,
+}
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
