@@ -7,14 +7,15 @@
 Jalankan `monrusy` tanpa argumen di terminal interaktif atau gunakan perintah berikut.
 
 ```sh
-monrusy tui --local       # Pantau langsung tanpa file konfigurasi
+monrusy tui --local       # Pantau langsung tanpa database
+monrusy tui --local monitor.toml  # Gunakan provider dari monitor.toml
 monrusy tui               # Gunakan monrusy.toml jika tersedia
 monrusy tui gateway.toml  # Baca data gateway dari SQLite
 ```
 
-TUI Ratatui memakai latar dan warna teks bawaan terminal. Logo ASCII bergradasi jingga muncul di terminal mulai 80×23. Pada ukuran lebih kecil, judul diringkas untuk memberi ruang bagi metrik.
+TUI Ratatui memakai latar dan warna teks bawaan terminal. Logo ASCII bergradasi jingga muncul di terminal mulai 80 kolom. Pada ukuran lebih kecil, judul diringkas untuk memberi ruang bagi metrik.
 
-TUI bersifat baca saja. TUI tidak menjalankan bot, membuka port, mengirim metrik ke gateway atau memanggil AI. Jalankan `monrusy start` secara terpisah untuk menyimpan data dan memproses alert. Gunakan direktori kerja yang sama dengan layanan jika database memakai path relatif.
+TUI membaca SQLite tanpa menulis data. Pemantauan tidak menjalankan bot, membuka port, mengirim metrik ke gateway atau memanggil AI. Jalankan `monrusy start` secara terpisah untuk menyimpan data dan memproses alert. Gunakan direktori kerja yang sama dengan layanan jika database memakai path relatif.
 
 - **Ringkas** menampilkan status, usia sampel, uptime, CPU, RAM, disk dan trafik. Grafik CPU, RAM dan disk memakai skala 0–100%. Grafik trafik mengikuti nilai tertinggi yang terlihat.
 - **Riwayat** memuat hingga 120 sampel terbaru.
@@ -22,6 +23,16 @@ TUI bersifat baca saja. TUI tidak menjalankan bot, membuka port, mengirim metrik
 - **Insiden** menggantikan Proses untuk konfigurasi standalone dan gateway. TUI membaca SQLite setiap detik dan mendahulukan insiden aktif. Frekuensi pengumpulan tetap mengikuti konfigurasi layanan.
 
 Gunakan **Tab** atau **1–3** untuk berpindah halaman, **← →** untuk memilih mesin gateway, **↑ ↓** untuk menggulir, **Home** untuk kembali ke data terbaru, **?** untuk bantuan dan **q** untuk keluar. Gunakan terminal UTF-8 dengan dukungan warna 24-bit, disarankan 80×24 atau lebih besar. Tampilan ringkas tersedia mulai 48×18.
+
+### Panel chat
+
+Mulai 80 kolom, monitor dan chat tampil berdampingan. Gunakan `F2` untuk mengganti fokus, `F3` untuk memperbesar panel aktif atau mengembalikan pembagian, dan `F4` untuk menyembunyikan panel aktif. Di layar sempit, `F2` bergantian menampilkan satu panel.
+
+Chat memakai [konfigurasi AI](#ai-opsional) standalone atau gateway dari file yang dipilih, dengan `monrusy.toml` sebagai bawaan. Variabel API key harus tersedia di proses terminal. Status Siap menunjukkan konfigurasi lolos pemeriksaan lokal. Koneksi baru dicoba saat mengirim pesan.
+
+Tekan `/` dari monitor, ketik hingga 500 karakter, lalu tekan `Enter`. Provider menerima pertanyaan, sampel terbaru tanpa ID mesin, usia sampel dan hingga tiga pasang pesan sebelumnya. Jangan masukkan kredensial. Gunakan `PgUp` dan `PgDn` untuk menggulir, `End` untuk melihat jawaban terbaru, `Ctrl+U` untuk mengosongkan draf dan `Esc` untuk kembali ke monitor.
+
+Terminal menyimpan hingga 20 pasang pesan di memori. Perintah `/clear`, pergantian mesin dan keluar dari TUI menghapus percakapan lokal. Permintaan yang sudah terkirim dapat tetap diproses provider. Chat terminal tidak masuk cache atau laporan penggunaan SQLite.
 
 Gunakan `monrusy --help` untuk panduan teks. Saat output dialihkan, perintah tanpa argumen menampilkan panduan teks.
 

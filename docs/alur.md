@@ -56,6 +56,18 @@ flowchart TD
 
 Tugas hanya dapat diambil sekali. Jika hasilnya tidak diketahui, periksa `/service NAMA` sebelum mengirim permintaan baru. [Atur izin layanan](operasi.md#restart-layanan).
 
+## Chat terminal
+
+```mermaid
+flowchart LR
+    A["Monitor dan draf chat"] --> B{"Enter pada pesan?"}
+    B -->|Tidak| A
+    B -->|Ya| C{"AI aktif dan sampel tersedia?"}
+    C -->|Tidak| D["Tampilkan petunjuk"]
+    C -->|Ya| E["Kirim pertanyaan, metrik tanpa ID dan konteks ke provider"]
+    E --> F["Tampilkan respons di sesi terminal"]
+```
+
 ## Analisis AI sesuai permintaan
 
 ```mermaid

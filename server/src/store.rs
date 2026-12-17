@@ -1,18 +1,29 @@
+//! SQLite menyimpan sampel, status aturan, insiden, dan antrean notifikasi.
+
 use super::*;
 use sqlx::{SqliteConnection, sqlite::SqlitePoolOptions};
 
+/// Ambang dan durasi pemicu insiden.
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Rules {
+    /// Ambang penggunaan CPU dalam persen.
     pub cpu: f64,
+    /// Ambang penggunaan RAM dalam persen.
     pub ram: f64,
+    /// Ambang penggunaan volume terpadat dalam persen.
     pub disk: f64,
+    /// Durasi minimum CPU tinggi dalam detik.
     pub cpu_seconds: i64,
+    /// Durasi minimum RAM tinggi dalam detik.
     pub ram_seconds: i64,
+    /// Batas usia heartbeat dalam detik.
     pub offline_seconds: i64,
+    /// Pengali simpangan baku untuk mendeteksi lonjakan trafik.
     pub sigma: f64,
 }
 impl Default for Rules {
+    /// Gunakan ambang awal sebelum menerapkan pengaturan per mesin.
     fn default() -> Self {
         Self {
             cpu: 90.,
@@ -25,12 +36,19 @@ impl Default for Rules {
         }
     }
 }
+
+/// Status lintas sampel untuk durasi beban dan tren trafik.
 #[derive(Serialize, Deserialize, Default)]
 struct Tracker {
+    /// Awal periode CPU tinggi dalam detik Unix.
     cpu: Option<i64>,
+    /// Awal periode RAM tinggi dalam detik Unix.
     ram: Option<i64>,
+    /// Hingga 60 nilai trafik terakhir dalam byte per detik.
     rates: Vec<f64>,
 }
+
+/// Ukur durasi pelanggaran beruntun dan reset saat nilainya kembali normal.
 fn sustained(start: &mut Option<i64>, high: bool, t: i64, delay: i64) -> bool {
     if !high {
         *start = None;
@@ -39,8 +57,10 @@ fn sustained(start: &mut Option<i64>, high: bool, t: i64, delay: i64) -> bool {
     t - *start.get_or_insert(t) >= delay
 }
 impl Tracker {
+    /// Bandingkan trafik dengan riwayat sebelumnya sebelum memasukkan sampel baru.
     fn spike(&mut self, v: f64, sigma: f64) -> bool {
         let n = self.rates.len() as f64;
+        // Tunggu sepuluh sampel sebelum menilai lonjakan.
         let high = if n >= 10. {
             let mean = self.rates.iter().sum::<f64>() / n;
             let variance = self.rates.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n;
@@ -55,6 +75,8 @@ impl Tracker {
         high
     }
 }
+
+/// Buka satu koneksi SQLite dan buat tabel serta indeks yang belum ada.
 pub async fn open(url: &str) -> Result<SqlitePool> {
     let db = SqlitePoolOptions::new()
         .max_connections(1)
@@ -65,25 +87,41 @@ pub async fn open(url: &str) -> Result<SqlitePool> {
         .await?;
     Ok(db)
 }
+
+/// Metrik beserta waktu penerimaan.
 #[derive(Serialize)]
 pub struct Sample {
+    /// Waktu penerimaan dalam detik Unix.
     pub at: i64,
+    /// Pembacaan dari agen atau pengumpul lokal.
     pub metrics: Metrics,
 }
+
+/// Kondisi mesin berdasarkan heartbeat terakhir.
 #[derive(Serialize)]
 pub struct Host {
+    /// Status berdasarkan batas usia heartbeat.
     pub online: bool,
+    /// Sampel terakhir yang diterima.
     pub latest: Sample,
 }
+
+/// Satu periode gangguan untuk mesin dan jenis aturan tertentu.
 #[derive(Serialize)]
 pub struct Incident {
+    /// ID yang digunakan oleh perintah `/analyze`.
     pub id: i64,
+    /// ID mesin yang mengalami gangguan.
     pub host: String,
+    /// Nama aturan yang memicu insiden.
     pub kind: String,
+    /// Waktu pembukaan dalam detik Unix.
     pub opened: i64,
+    /// Waktu pemulihan dalam detik Unix atau `None` selama aktif.
     pub closed: Option<i64>,
 }
 
+/// Buka atau tutup insiden dan antrekan pesan hanya jika status berubah.
 async fn transition(
     c: &mut SqliteConnection,
     id: &str,
@@ -108,6 +146,7 @@ async fn transition(
             .execute(&mut *c)
             .await?
     };
+    // Hanya perubahan status yang menghasilkan notifikasi.
     if changed.rows_affected() > 0 {
         let status = if active { "ALERT" } else { "PULIH" };
         let msg = if active {
@@ -126,6 +165,7 @@ async fn transition(
 }
 
 impl App {
+    /// Simpan sampel, pelacak aturan, dan perubahan insiden dalam satu transaksi.
     pub async fn record(&self, m: &Metrics, t: i64) -> Result<()> {
         let mut tx = self.db.begin().await?;
         let old: Option<(i64, String)> =
@@ -146,6 +186,7 @@ impl App {
             r.ram = ram.unwrap_or(r.ram);
             r.disk = disk.unwrap_or(r.disk);
         }
+        // Mulai ulang pelacakan setelah jeda sepanjang batas offline.
         let mut state: Tracker = match old {
             Some((last, json)) if t - last < r.offline_seconds => serde_json::from_str(&json)?,
             _ => Tracker::default(),
@@ -164,7 +205,7 @@ impl App {
             ("Network", state.spike(m.bytes_sec as f64, r.sigma)),
         ];
         for (kind, on) in flags {
-            // Keep incidents open across gaps.
+            // Jeda sampel tidak membuktikan bahwa beban sudah normal.
             if !on && ((kind == "CPU" && m.cpu > r.cpu) || (kind == "RAM" && m.ram > r.ram)) {
                 continue;
             }
@@ -189,6 +230,7 @@ impl App {
         tx.commit().await?;
         Ok(())
     }
+    /// Deteksi agen offline, tandai tugas kedaluwarsa, dan terapkan retensi.
     pub async fn sweep(&self, t: i64) -> Result<()> {
         let mut tx = self.db.begin().await?;
         if self.cfg.id.is_none() {
@@ -223,6 +265,7 @@ impl App {
         tx.commit().await?;
         Ok(())
     }
+    /// Urutkan mesin berdasarkan ID dan hitung status dari usia sampel.
     pub async fn hosts(&self) -> Result<Vec<Host>> {
         let rows: Vec<(i64, String)> = sqlx::query_as("SELECT last,data FROM hosts ORDER BY id")
             .fetch_all(&self.db)
@@ -239,6 +282,7 @@ impl App {
             })
             .collect()
     }
+    /// Ambil sampel terbaru sesuai batas lalu urutkan untuk grafik.
     pub async fn history(&self, id: &str, limit: i64) -> Result<Vec<Sample>> {
         let rows: Vec<(i64, String)> = sqlx::query_as(
             "SELECT at,data FROM samples WHERE host=? ORDER BY at DESC,rowid DESC LIMIT ?",
@@ -257,6 +301,7 @@ impl App {
             })
             .collect()
     }
+    /// Ambil hingga 500 insiden dengan insiden aktif lebih dulu.
     pub async fn incidents(&self) -> Result<Vec<Incident>> {
         let rows:Vec<(i64,String,String,i64,Option<i64>)>=sqlx::query_as("SELECT id,host,kind,opened,closed FROM incidents ORDER BY closed IS NULL DESC,id DESC LIMIT 500").fetch_all(&self.db).await?;
         Ok(rows
@@ -273,6 +318,7 @@ impl App {
 }
 
 impl App {
+    /// Baca atau ubah ambang dan jeda notifikasi per mesin bersama catatan audit.
     pub async fn settings(&self, admin: i64, host: &str, args: &[&str]) -> Result<String> {
         let mut tx = self.db.begin().await?;
         sqlx::query("INSERT OR IGNORE INTO settings(host) VALUES(?)")

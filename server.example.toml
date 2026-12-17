@@ -1,3 +1,4 @@
+# Simpan riwayat semua agen di database gateway.
 database = "sqlite://monrusy.db?mode=rwc"
 port = 8080
 # ollama | openai | openrouter | custom | compatible
@@ -9,6 +10,7 @@ provider = "ollama"
 ollama_url = "http://127.0.0.1:11434"
 model = "qwen2.5:3b"
 
+# Petakan ID mesin ke nama variabel token unik.
 [agents]
 node01 = "NODE01_TOKEN"
 

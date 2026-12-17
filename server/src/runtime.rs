@@ -1,21 +1,35 @@
+//! Konfigurasi, panduan interaktif, dan akses baca untuk TUI.
+
 use super::*;
 use std::io::{self, Write};
 
+/// Pengaturan bot dan pengguna yang berhak mengirim perintah.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Telegram {
+    /// Aktifkan bot pada proses ini.
     pub enabled: bool,
+    /// Nama variabel yang menyimpan token bot.
     pub token_env: Option<String>,
+    /// ID pengguna yang diizinkan mengirim perintah.
     #[serde(default)]
     pub admin_ids: Vec<i64>,
+    /// Tujuan notifikasi dan sumber perintah yang diterima.
     pub chat_id: Option<i64>,
 }
+
+/// Pilih agen pengirim atau proses yang menyimpan metrik.
 enum Mode {
+    /// Agen yang menghubungi gateway.
     Node(monrusy_agent::Config),
+    /// Proses standalone atau gateway dengan SQLite.
     Monitor(Box<Config>),
 }
+
+/// Kenali mode lama dan gabungkan pengaturan AI ke konfigurasi runtime.
 fn parse(text: &str) -> Result<Mode> {
     let mut t: toml::Table = toml::from_str(text)?;
+    // Kenali konfigurasi lama dari kolom server atau tabel agents.
     let mode = t
         .remove("mode")
         .map(|v| v.try_into::<String>())
@@ -73,12 +87,16 @@ fn parse(text: &str) -> Result<Mode> {
         .or_insert("sqlite://monrusy-local.db?mode=rwc".into());
     Ok(Mode::Monitor(Box::new(t.try_into()?)))
 }
+
+/// Baca TOML lalu jalankan mode yang dipilih.
 pub async fn start(path: &str) -> Result<()> {
     match parse(&std::fs::read_to_string(path)?)? {
         Mode::Node(node) => monrusy_agent::connect(node).await,
         Mode::Monitor(cfg) => launch(*cfg, false).await,
     }
 }
+
+/// Tampilkan pertanyaan dan ambil jawaban tanpa spasi tepi.
 fn ask(question: &str) -> Result<String> {
     print!("{question} ");
     io::stdout().flush()?;
@@ -86,6 +104,8 @@ fn ask(question: &str) -> Result<String> {
     io::stdin().read_line(&mut value)?;
     Ok(value.trim().to_owned())
 }
+
+/// Validasi hasil panduan sebelum membuat berkas baru tanpa menimpa konfigurasi.
 fn init(path: &str) -> Result<()> {
     let mode = match ask("1 Standalone [default] / 2 Connect / 3 Gateway")?.as_str() {
         "" | "1" => "standalone",
@@ -157,6 +177,8 @@ fn init(path: &str) -> Result<()> {
     println!("Tersimpan di {path}");
     Ok(())
 }
+
+/// Tangani perintah konfigurasi, pemeriksaan, status, dan startup.
 pub async fn cli() -> Result<()> {
     let args: Vec<_> = env::args().collect();
     let path = args.get(2).map(String::as_str).unwrap_or("monrusy.toml");
@@ -186,6 +208,7 @@ pub async fn cli() -> Result<()> {
     Ok(())
 }
 
+/// Uji deteksi mode dan penolakan konfigurasi yang bertentangan.
 #[test]
 fn new_and_legacy_modes() -> Result<()> {
     let Mode::Monitor(cfg) = parse("id='local'")? else {
@@ -205,26 +228,38 @@ fn new_and_legacy_modes() -> Result<()> {
     Ok(())
 }
 
-/// Read-only monitoring data.
+/// Sumber metrik TUI tanpa menjalankan layanan monitoring.
 pub enum ViewSource {
+    /// ID mesin untuk pembacaan langsung.
     Local(String),
+    /// Data yang tersimpan oleh standalone atau gateway.
     Archive(Archive),
 }
 
+/// Pembaca SQLite untuk dashboard terminal.
 pub struct Archive {
     app: Box<App>,
+    /// Aktif jika arsip berasal dari satu mesin lokal.
     pub standalone: bool,
 }
 
+/// Data satu mesin untuk satu pembaruan tampilan.
 pub struct Snapshot {
+    /// Daftar ID mesin terurut dari konfigurasi.
     pub hosts: Vec<String>,
+    /// ID mesin yang datanya ditampilkan.
     pub selected: String,
+    /// Sampel terakhir masih dalam batas waktu heartbeat.
     pub online: bool,
+    /// Hingga 120 sampel, dari paling lama ke paling baru.
     pub samples: Vec<Sample>,
+    /// Hingga 120 insiden dengan insiden aktif di awal.
     pub incidents: Vec<Incident>,
+    /// Jumlah seluruh insiden yang belum ditutup pada mesin ini.
     pub active: i64,
 }
 
+/// Pilih metrik langsung atau siapkan koneksi baca saja tanpa membuat database.
 pub fn view_source(path: &str) -> Result<ViewSource> {
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     let cfg = match parse(&std::fs::read_to_string(path)?)? {
@@ -253,10 +288,12 @@ pub fn view_source(path: &str) -> Result<ViewSource> {
 }
 
 impl Archive {
+    /// Tunggu koneksi pembaca ditutup sebelum melepas berkas SQLite.
     pub async fn close(self) {
         self.app.db.close().await;
     }
 
+    /// Ambil data mesin pilihan atau mesin pertama jika pilihan tidak tersedia.
     pub async fn snapshot(&self, preferred: &str) -> Result<Snapshot> {
         let cfg = &self.app.cfg;
         let mut hosts: Vec<_> = cfg.id.iter().chain(cfg.agents.keys()).cloned().collect();
@@ -302,5 +339,56 @@ impl Archive {
             incidents,
             active,
         })
+    }
+}
+
+/// Klien chat terminal tanpa akses tulis ke arsip.
+#[derive(Clone)]
+pub struct TerminalAi(Arc<Config>);
+
+impl TerminalAi {
+    /// Muat provider tanpa menghubungi model atau membuka database.
+    pub fn load(path: &str) -> Result<Option<Self>> {
+        let Mode::Monitor(mut cfg) = parse(&std::fs::read_to_string(path)?)? else {
+            return Ok(None);
+        };
+        if !cfg.ai_enabled {
+            return Ok(None);
+        }
+        cfg.api_key = cfg.key_name().and_then(|name| env::var(name).ok());
+        cfg.check_ai()?;
+        Ok(Some(Self(cfg.into())))
+    }
+
+    /// Identitas tujuan sebelum pengguna mengirim metrik.
+    pub fn label(&self) -> String {
+        format!("{} · {}", self.0.provider_label(), self.0.model)
+    }
+
+    /// Sertakan sampel tanpa ID dan maksimal tiga pasang pesan terakhir.
+    pub async fn ask(
+        &self,
+        sample: &Sample,
+        question: &str,
+        history: &[(String, String)],
+    ) -> Result<String> {
+        ensure!(
+            !question.trim().is_empty() && question.chars().count() <= 500,
+            "Pertanyaan harus 1–500 karakter"
+        );
+        let mut metrics = serde_json::to_value(&sample.metrics)?;
+        if let Some(fields) = metrics.as_object_mut() {
+            fields.remove("id");
+        }
+        let prompt = json!({
+            "riwayat": &history[history.len().saturating_sub(3)..],
+            "usia_sampel_detik":(now()-sample.at).max(0),
+            "metrik_terbaru": metrics,
+            "pertanyaan":question
+        });
+        let (text, _) =
+            tokio::time::timeout(Duration::from_secs(90), self.0.generate(prompt.to_string()))
+                .await??;
+        Ok(text)
     }
 }

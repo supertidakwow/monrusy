@@ -4,6 +4,7 @@
   <description>Monrusy monitoring</description>
   <executable>%BASE%\monrusy.exe</executable>
   <arguments>start "%BASE%\monrusy.toml"</arguments>
+  <!-- Pisahkan data yang dapat ditulis dari direktori binary. -->
   <workingdirectory>%ProgramData%\Monrusy\state</workingdirectory>
   <serviceaccount>
     <domain>NT AUTHORITY</domain>

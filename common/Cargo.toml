@@ -1,3 +1,4 @@
+# Format data bersama untuk agen dan gateway.
 [package]
 name="monrusy-common"
 version="0.1.0"

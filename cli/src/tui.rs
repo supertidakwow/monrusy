@@ -1,10 +1,20 @@
+//! Siklus TUI untuk data langsung atau arsip SQLite.
+
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use monrusy_common::now;
 use monrusy_server::{Sample, Snapshot, ViewSource};
 use std::time::{Duration, Instant};
 
+/// Status tampilan yang dipertahankan antarframe.
 pub struct Ui {
+    /// Fokus keyboard berada di kolom pesan.
+    pub chatting: bool,
+    /// Tampilkan hanya panel yang sedang aktif.
+    pub solo: bool,
+    pub chat: crate::chat::Chat,
+    /// Jumlah maksimum sampel untuk statistik dan grafik.
+    pub window: usize,
     pub processes: Vec<monrusy_agent::ProcessInfo>,
     pub mode: &'static str,
     pub data: Snapshot,
@@ -15,8 +25,13 @@ pub struct Ui {
     pub local: bool,
 }
 impl Ui {
+    /// Mulai di tab ringkasan dengan data kosong.
     pub fn new(mode: &'static str, selected: String, local: bool) -> Self {
         Self {
+            chatting: false,
+            solo: false,
+            chat: Default::default(),
+            window: 120,
             processes: vec![],
             mode,
             data: Snapshot {
@@ -34,29 +49,62 @@ impl Ui {
             local,
         }
     }
+    /// Terapkan pintasan dan kembalikan `true` saat pengguna meminta keluar.
     fn key(&mut self, k: KeyEvent) -> bool {
         use KeyCode::*;
         if k.kind == KeyEventKind::Release {
             return false;
         }
-        if k.code == Char('q')
-            || (k.code == Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))
-        {
+        if k.code == Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
             return true;
         }
         if self.help {
             self.help = false;
-            return false;
+            return k.code == Char('q');
         }
+        match k.code {
+            F(2) => self.chatting = !self.chatting,
+            F(3) => self.solo = !self.solo,
+            F(4) => {
+                self.chatting = !self.chatting;
+                self.solo = true;
+            }
+            Esc if self.chatting => {
+                self.chatting = false;
+                self.solo = false;
+            }
+            _ if self.chatting => self
+                .chat
+                .key(k, self.data.samples.last().filter(|_| !self.error)),
+            Char('/') => {
+                self.chatting = true;
+                self.solo = false;
+            }
+            Char('q') => return true,
+            _ => return self.monitor_key(k),
+        }
+        false
+    }
+
+    /// Navigasi khusus panel monitor.
+    fn monitor_key(&mut self, k: KeyEvent) -> bool {
+        use KeyCode::*;
         let page = self.page;
         match k.code {
             Esc => return true,
+            Char('w') if page == 0 => {
+                self.window = match self.window {
+                    120 => 15,
+                    15 => 60,
+                    _ => 120,
+                };
+            }
             Char('?') => self.help = true,
             Tab => self.page = (page + 1) % 3,
             BackTab => self.page = (page + 2) % 3,
             Char(c @ '1'..='3') => self.page = c as usize - '1' as usize,
             Up | Char('k') => self.offset = self.offset.saturating_sub(1),
-            Down | Char('j') => {
+            Down | Char('j') if page == 1 || (page == 2 && !self.local) => {
                 let n = if self.page == 1 {
                     self.data.samples.len()
                 } else {
@@ -74,14 +122,18 @@ impl Ui {
     }
 }
 
-pub async fn run(source: ViewSource) -> Result<()> {
+/// Pulihkan terminal setelah sesi selesai atau gagal.
+pub async fn run(source: ViewSource, path: &str) -> Result<()> {
     let mut terminal = ratatui::try_init()?;
-    let result = drive(&mut terminal, source).await;
+    let _ = crossterm::execute!(std::io::stdout(), event::EnableBracketedPaste);
+    let result = drive(&mut terminal, source, path).await;
+    let _ = crossterm::execute!(std::io::stdout(), event::DisableBracketedPaste);
     ratatui::restore();
     result
 }
 
-async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource) -> Result<()> {
+/// Perbarui metrik tiap detik dan gambar ulang saat data atau input berubah.
+async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource, path: &str) -> Result<()> {
     let (mut ui, mut live) = match &source {
         ViewSource::Local(id) => (
             Ui::new("LOKAL", id.clone(), true),
@@ -100,17 +152,27 @@ async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource) -> Resul
             None,
         ),
     };
+    ui.chat.notice = "AI nonaktif. Atur [ai] enabled = true di TOML.".into();
+    if std::path::Path::new(path).exists() {
+        match monrusy_server::TerminalAi::load(path) {
+            Ok(Some(client)) => {
+                ui.chat.client = Some(client);
+                ui.chat.notice.clear();
+            }
+            Err(_) => ui.chat.notice = "Cek konfigurasi AI dan variabel API key.".into(),
+            Ok(None) => {}
+        }
+    }
     let mut refresh = Instant::now();
     let mut top: Option<tokio::task::JoinHandle<Vec<monrusy_agent::ProcessInfo>>> = None;
     let mut dirty = true;
     loop {
-        if ui.local && ui.page == 2 && (top.is_none() || Instant::now() >= refresh) {
+        // Ambil daftar proses untuk ringkasan dan tab Proses.
+        if ui.local && ui.page != 1 && (top.is_none() || Instant::now() >= refresh) {
             if top.as_ref().is_some_and(|task| task.is_finished()) {
                 ui.processes = top.take().unwrap().await?;
             }
             top.get_or_insert_with(|| tokio::spawn(monrusy_agent::top_processes()));
-        } else if ui.page != 2 {
-            top = None;
         }
         if Instant::now() >= refresh {
             if let (Some(rx), ViewSource::Local(_)) = (&mut live, &source) {
@@ -135,6 +197,7 @@ async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource) -> Resul
             dirty = true;
         }
         if dirty {
+            ui.chat.poll().await;
             term.draw(|frame| crate::screen::draw(frame, &ui))?;
             dirty = false;
         }
@@ -142,11 +205,25 @@ async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource) -> Resul
             continue;
         }
         dirty = true;
-        if let Event::Key(k) = event::read()? {
+        let input = event::read()?;
+        // Tempelan beberapa baris tetap menjadi draf sampai Enter ditekan.
+        if let Event::Paste(s) = input {
+            if ui.chatting {
+                let remaining = 500_usize.saturating_sub(ui.chat.input.chars().count());
+                ui.chat.input.extend(
+                    s.chars()
+                        .map(|c| if c.is_control() { ' ' } else { c })
+                        .take(remaining),
+                );
+            }
+            continue;
+        }
+        if let Event::Key(k) = input {
             if k.kind == KeyEventKind::Release {
                 continue;
             }
             if !ui.help
+                && !ui.chatting
                 && matches!(k.code, KeyCode::Left | KeyCode::Right)
                 && ui.data.hosts.len() > 1
             {
@@ -157,6 +234,7 @@ async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource) -> Resul
                     .unwrap_or(0);
                 let n = hosts.len();
                 let target = (pos + if k.code == KeyCode::Left { n - 1 } else { 1 }) % n;
+                ui.chat.reset();
                 ui.data.selected = hosts[target].clone();
                 ui.data.samples.clear();
                 ui.data.incidents.clear();
@@ -170,11 +248,13 @@ async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource) -> Resul
     }
 }
 
+/// Pemeriksaan navigasi dan tata letak tanpa terminal fisik.
 #[cfg(test)]
 mod tests {
     use super::*;
     use monrusy_common::Metrics;
     use ratatui::{Terminal, backend::TestBackend};
+    /// Siapkan riwayat sintetis dengan 120 sampel.
     fn populated() -> Ui {
         let mut ui = Ui::new("GATEWAY", "vps-01".into(), false);
         ui.data.online = true;
@@ -194,6 +274,7 @@ mod tests {
         }
         ui
     }
+    /// Gambar satu frame di memori dan periksa latar setiap sel.
     fn render(ui: &Ui, w: u16, h: u16) -> String {
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
         term.draw(|f| crate::screen::draw(f, ui)).unwrap();
@@ -212,13 +293,18 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n")
     }
+    /// Uji tampilan sempit, batas minimum, dan terminal lebar.
     #[test]
     fn dashboard_sizes() {
         let mut ui = populated();
         let full = render(&ui, 80, 24);
 
-        assert!(full.contains(crate::screen::LOGO[0]));
-        assert!(full.contains("MONRUSY") && full.contains("61.3%") && full.contains("vps-01"));
+        assert!(full.contains("Puncak") && full.contains("Rata") && full.contains("TRAFIK"));
+        assert!(
+            full.contains(crate::screen::LOGO[0])
+                && full.contains("61.3%")
+                && full.contains("vps-01")
+        );
         for (w, h) in [(1, 1), (47, 17), (48, 18), (72, 23), (80, 24), (120, 40)] {
             for i in 0..3 {
                 ui.page = i;
@@ -226,6 +312,54 @@ mod tests {
             }
         }
     }
+    /// Pastikan rentang hanya memengaruhi ringkasan dan disk kosong tidak dihitung nol.
+    #[test]
+    fn window_and_missing_disk() {
+        let mut ui = populated();
+        ui.solo = true;
+        ui.data.samples[0].metrics.cpu = 100.;
+        ui.data.samples.last_mut().unwrap().metrics.disk = None;
+        let initial = render(&ui, 80, 24);
+        assert!(
+            initial.contains("Maks 100.0%")
+                && initial.contains("Rata 40.0%")
+                && initial.contains('—')
+        );
+        for count in [15, 60, 120] {
+            ui.key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE));
+            let view = render(&ui, 80, 24);
+            assert!(view.contains(&format!("{count} / {count} sampel")));
+            assert_eq!(view.contains("Maks 100.0%"), count == 120);
+            assert_eq!(ui.data.samples.len(), 120);
+        }
+    }
+    /// Ketikan tidak memicu pintasan monitor atau permintaan saat AI mati.
+    #[test]
+    fn panel_focus_and_chat() {
+        let mut ui = populated();
+        let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        assert!(render(&ui, 80, 24).contains("Chat AI"));
+        ui.key(key(KeyCode::Char('/')));
+        for c in "q32w?".chars() {
+            assert!(!ui.key(key(KeyCode::Char(c))));
+        }
+        assert_eq!(ui.page, 0);
+        assert_eq!(ui.chat.input, "q32w?");
+        ui.key(key(KeyCode::Enter));
+        assert!(ui.chat.pending.is_none());
+        ui.key(key(KeyCode::F(3)));
+        assert!(!render(&ui, 80, 24).contains("TRAFIK"));
+        ui.key(key(KeyCode::F(4)));
+        assert!(!render(&ui, 80, 24).contains("Chat AI"));
+        ui.key(key(KeyCode::F(3)));
+        assert!(render(&ui, 80, 24).contains("q32w?"));
+        ui.key(key(KeyCode::F(2)));
+        assert!(render(&ui, 48, 18).contains("Chat AI"));
+        ui.key(key(KeyCode::Esc));
+        assert!(render(&ui, 48, 18).contains("TRAFIK"));
+    }
+
+    /// Uji perpindahan tab, gulir, bantuan, dan galat SQLite.
     #[test]
     fn keys_and_states() {
         let mut ui = populated();

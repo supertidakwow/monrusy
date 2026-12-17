@@ -1,3 +1,4 @@
+# Pengumpul metrik dan klien gateway.
 [package]
 name="monrusy-agent"
 version="0.1.0"

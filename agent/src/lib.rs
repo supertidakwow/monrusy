@@ -1,3 +1,5 @@
+//! Pengambilan metrik lokal dan komunikasi keluar dengan gateway.
+
 use anyhow::{Result, ensure};
 use monrusy_common::{Metrics, valid_id};
 use reqwest::{Client, Url};
@@ -7,6 +9,7 @@ use std::{
 };
 use sysinfo::{Disks, Networks, System};
 
+/// Identitas agen, tujuan pengiriman, interval, dan izin layanan.
 #[derive(serde::Deserialize)]
 pub struct Config {
     #[serde(default)]
@@ -17,6 +20,7 @@ pub struct Config {
     server: String,
 }
 
+/// Bentuk URL pengiriman metrik. HTTP hanya diizinkan untuk loopback.
 pub fn destination(server: &str) -> Result<Url> {
     let url = Url::parse(server)?.join("/api/v1/metrics")?;
     ensure!(
@@ -27,6 +31,7 @@ pub fn destination(server: &str) -> Result<Url> {
     Ok(url)
 }
 
+/// Kirim sampel dan ambil tugas secara paralel agar tugas lambat tidak menunda heartbeat.
 pub async fn connect(cfg: Config) -> Result<()> {
     ensure!(
         (1..=3600).contains(&cfg.monitoring.interval_seconds),
@@ -68,6 +73,7 @@ pub async fn connect(cfg: Config) -> Result<()> {
     anyhow::bail!("collector stopped")
 }
 
+/// Pastikan koneksi jarak jauh memakai HTTPS.
 #[test]
 fn transport() {
     assert!(destination("http://remote").is_err());
@@ -75,13 +81,17 @@ fn transport() {
     assert!(destination("https://remote").is_ok());
 }
 
+/// Jadwal pengambilan sampel dan retensi data.
 #[derive(serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Monitoring {
+    /// Jarak antarsampel dalam detik.
     pub interval_seconds: u64,
+    /// Umur maksimum sampel di SQLite dalam hari.
     pub retention_days: i64,
 }
 impl Default for Monitoring {
+    /// Ambil sampel tiap 15 detik dan simpan selama tujuh hari.
     fn default() -> Self {
         Self {
             interval_seconds: 15,
@@ -89,6 +99,8 @@ impl Default for Monitoring {
         }
     }
 }
+
+/// Kirim metrik ke kanal terbatas hingga penerima ditutup. Gunakan interval positif dalam detik.
 pub fn collect(id: String, interval: u64) -> tokio::sync::mpsc::Receiver<Metrics> {
     let (tx, rx) = tokio::sync::mpsc::channel(2);
     tokio::spawn(async move {
@@ -96,6 +108,7 @@ pub fn collect(id: String, interval: u64) -> tokio::sync::mpsc::Receiver<Metrics
         sys.refresh_cpu_usage();
         let mut net = Networks::new_with_refreshed_list();
         let mut last = Instant::now();
+        // Lewati interval yang terlewat agar sampel tidak dikirim sekaligus.
         let mut timer = tokio::time::interval(Duration::from_secs(interval));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         timer.tick().await;
@@ -108,6 +121,7 @@ pub fn collect(id: String, interval: u64) -> tokio::sync::mpsc::Receiver<Metrics
                 .values()
                 .map(|n| n.received() + n.transmitted())
                 .sum::<u64>();
+            // Gunakan waktu aktual antarbacaan saat interval bergeser.
             let rate = bytes as f64 / last.elapsed().as_secs_f64();
             last = Instant::now();
             let disk = Disks::new_with_refreshed_list()
@@ -135,6 +149,7 @@ pub fn collect(id: String, interval: u64) -> tokio::sync::mpsc::Receiver<Metrics
 use monrusy_common::{Action, Report, Task, now};
 use monrusy_services::Services;
 
+/// Ambil satu tugas, periksa tujuan serta masa berlaku, lalu laporkan hasilnya.
 async fn poll_once(
     client: &Client,
     poll: &Url,
@@ -154,7 +169,7 @@ async fn poll_once(
     if let Action::Restart(name) = &task.action
         && services.check(name).is_ok()
     {
-        // Deduplicate restarts across crashes.
+        // Buat bukti penerimaan sebelum restart agar pengiriman ulang tidak mengeksekusi tugas dua kali.
         let dir = std::path::Path::new("monrusy-receipts");
         std::fs::create_dir_all(dir)?;
         std::fs::File::create_new(dir.join(format!("task-{}", task.id)))?;
@@ -175,13 +190,19 @@ async fn poll_once(
     Ok(())
 }
 
+/// Ringkasan proses tanpa argumen baris perintah.
 pub struct ProcessInfo {
+    /// Nomor proses dari sistem operasi.
     pub pid: u32,
+    /// Nama proses tanpa karakter kontrol.
     pub name: String,
+    /// Persentase CPU proses, bisa melebihi 100 pada beberapa inti.
     pub cpu: f32,
+    /// Memori proses dalam MiB.
     pub mib: u64,
 }
 
+/// Bandingkan dua pembacaan CPU lalu ambil delapan proses tersibuk.
 pub async fn top_processes() -> Vec<ProcessInfo> {
     let mut sys = System::new();
     sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
@@ -205,6 +226,7 @@ pub async fn top_processes() -> Vec<ProcessInfo> {
         .collect()
 }
 
+/// Jalankan operasi terdaftar dan kembalikan teks untuk pengguna.
 pub async fn execute(action: &Action, services: &Services) -> String {
     match action {
         Action::Top => top_processes()
@@ -261,6 +283,7 @@ pub async fn execute(action: &Action, services: &Services) -> String {
     }
 }
 
+/// Utamakan file token jika jalurnya tersedia di environment.
 fn key() -> Result<String> {
     let token = match env::var_os("MONRUSY_TOKEN_FILE") {
         Some(path) => std::fs::read_to_string(path)?.trim().to_owned(),
@@ -270,6 +293,8 @@ fn key() -> Result<String> {
 
     Ok(token)
 }
+
+/// Periksa ID, URL, dan token tanpa menghubungi gateway.
 pub fn diagnose(cfg: &Config) -> Result<()> {
     ensure!(valid_id(&cfg.id), "invalid ID");
     destination(&cfg.server)?;
@@ -278,6 +303,7 @@ pub fn diagnose(cfg: &Config) -> Result<()> {
     Ok(())
 }
 
+/// Minta waktu heartbeat terakhir dan status agen ini dari gateway.
 pub async fn status(cfg: &Config) -> Result<()> {
     ensure!(valid_id(&cfg.id), "invalid ID");
     let mut url = destination(&cfg.server)?;
@@ -291,6 +317,7 @@ pub async fn status(cfg: &Config) -> Result<()> {
         .send()
         .await?
         .error_for_status()?;
+    /// Balasan status untuk satu agen.
     #[derive(serde::Deserialize)]
     struct State {
         last: Option<i64>,
@@ -310,6 +337,7 @@ pub async fn status(cfg: &Config) -> Result<()> {
 }
 
 impl Config {
+    /// ID lokal yang ditampilkan TUI dalam mode connect.
     pub fn id(&self) -> &str {
         &self.id
     }

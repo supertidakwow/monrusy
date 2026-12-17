@@ -1,3 +1,4 @@
+# Kontrol layanan melalui pengelola sistem operasi.
 [package]
 name="monrusy-services"
 version="0.2.0"

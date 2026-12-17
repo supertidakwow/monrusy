@@ -1,6 +1,9 @@
+//! Antrean tugas dengan konfirmasi admin dan pengambilan atomik.
+
 use super::*;
 use sqlx::SqliteConnection;
 
+/// Catat pelaku, mesin, dan tindakan dalam transaksi terkait.
 pub async fn audit(c: &mut SqliteConnection, admin: i64, host: &str, event: &str) -> Result<()> {
     sqlx::query("INSERT INTO audit VALUES(?,?,?,?)")
         .bind(now())
@@ -11,6 +14,8 @@ pub async fn audit(c: &mut SqliteConnection, admin: i64, host: &str, event: &str
         .await?;
     Ok(())
 }
+
+/// Cocokkan token agen dengan ID mesin pada rute.
 fn auth(app: &App, h: &HeaderMap, id: &str) -> Result<(), Code> {
     let key = app.cfg.agents.get(id).ok_or(Code::UNAUTHORIZED)?;
     if !authorized(h, &format!("Bearer {key}")) {
@@ -18,6 +23,8 @@ fn auth(app: &App, h: &HeaderMap, id: &str) -> Result<(), Code> {
     }
     Ok(())
 }
+
+/// Serahkan satu tugas siap jalan atau balas 204 jika antrean kosong.
 pub async fn claim(
     State(app): State<Shared>,
     Path(host): Path<String>,
@@ -29,6 +36,8 @@ pub async fn claim(
         None => Ok(Code::NO_CONTENT.into_response()),
     }
 }
+
+/// Periksa ukuran dan kepemilikan laporan sebelum menerima hasil.
 pub async fn result(
     State(app): State<Shared>,
     Path(host): Path<String>,
@@ -46,6 +55,7 @@ pub async fn result(
     }
 }
 impl App {
+    /// Tahan permintaan restart hingga disetujui. Tugas baca langsung siap.
     pub async fn queue(&self, admin: i64, host: &str, action: Action) -> Result<String> {
         let pending = matches!(action, Action::Restart(_));
         let json = serde_json::to_string(&action)?;
@@ -64,6 +74,7 @@ impl App {
         tx.commit().await?;
         Ok(id)
     }
+    /// Gunakan keputusan admin peminta sekali sebelum batas 60 detik.
     pub async fn confirm(&self, admin: i64, id: &str, yes: bool) -> Result<Option<String>> {
         let mut tx = self.db.begin().await?;
         let host: Option<String> = sqlx::query_scalar(
@@ -89,7 +100,9 @@ impl App {
         tx.commit().await?;
         Ok(host)
     }
+    /// Tandai satu tugas sebagai diambil dalam kueri yang sama dengan pembacaan.
     pub async fn take(&self, host: &str) -> Result<Option<Task>> {
+        // Klaim dan baca dalam satu pernyataan agar dua pekerja tidak mendapat tugas yang sama.
         let row: Option<(String, String, i64)> = sqlx::query_as(
             "UPDATE tasks SET state='claimed' WHERE rowid=(
  SELECT rowid FROM tasks WHERE host=? AND state='ready' AND expires>?
@@ -109,6 +122,7 @@ impl App {
         })
         .transpose()
     }
+    /// Terima hasil sekali, catat audit, lalu antrekan pesan untuk Telegram.
     pub async fn finish(&self, host: &str, report: Report) -> Result<bool> {
         let mut tx = self.db.begin().await?;
         let owner: Option<(i64, String)> = sqlx::query_as(
@@ -141,6 +155,7 @@ impl App {
         tx.commit().await?;
         Ok(true)
     }
+    /// Kerjakan antrean standalone dengan izin mesin setempat.
     pub async fn local_worker(&self, host: &str) -> Result<()> {
         while let Some(t) = self.take(host).await? {
             let result = monrusy_agent::execute(&t.action, &self.cfg.services).await;
@@ -150,6 +165,7 @@ impl App {
     }
 }
 
+/// Laporkan heartbeat hanya kepada agen pemilik token.
 pub async fn status(
     State(app): State<Shared>,
     Path(host): Path<String>,

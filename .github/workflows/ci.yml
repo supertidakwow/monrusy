@@ -1,3 +1,4 @@
+# Uji dan kemas binary untuk Linux dan Windows.
 name: Rust
 on: [push, pull_request]
 permissions:

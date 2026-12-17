@@ -15,6 +15,7 @@ button{color:#d7eaff;background:#233b56;border:1px solid #405979;padding:8px 13p
 article{padding:10px}output{white-space:pre-wrap;overflow-wrap:anywhere;color:#b9cce4;flex-basis:100%}output:empty{display:none}.htmx-request{opacity:.5}
 </style></head><body hx-headers='{"X-Monrusy":"dashboard"}'>
 <header><b><span class="ok">∿</span> Monrusy</b><small>Monitor server · Pembaruan 15 dtk</small></header>
+{# Perbarui area utama setiap 15 detik. #}
 <main hx-get="" hx-trigger="every 15s" hx-select="main" hx-swap="outerHTML">
 <h1>{{ online }} dari {{ hosts.len() }} server online <span class="bad">· {{ active }} insiden aktif</span></h1>
 <section>
@@ -29,6 +30,7 @@ article{padding:10px}output{white-space:pre-wrap;overflow-wrap:anywhere;color:#b
 {% if !hosts.is_empty() %}
 <h2>{{ selected }} · 120 sampel terakhir</h2>
 <section><nav><small>0–100% · Terbaru di kanan</small><div class="ok">CPU　<span style="color:#97acff">RAM</span>　<span class="bad">Disk</span></div></nav>
+{# Tampilkan riwayat CPU, RAM, dan disk pada skala yang sama. #}
 <svg viewBox="0 0 600 101" fill="none" stroke-width="1.6" aria-label="Grafik penggunaan server">
 <polyline stroke="#58e5c0" points="{{ lines[0] }}"/><polyline stroke="#97acff" points="{{ lines[1] }}"/><polyline stroke="#ffb283" points="{{ lines[2] }}"/></svg></section>{% endif %}
 <nav><h2>Riwayat insiden</h2><small>Analisis sesuai permintaan · {{ ai_label }}</small></nav><section>
@@ -37,9 +39,11 @@ article{padding:10px}output{white-space:pre-wrap;overflow-wrap:anywhere;color:#b
 {% if i.closed.is_none() %}<span class="bad">Aktif</span>{% else %}<span class="ok">Pulih</span>{% endif %}
 <time data-ts="{{ i.opened }}">{{ i.opened }}</time>
 <button hx-post="/api/v1/incidents/{{ i.id }}/analyze" hx-select="unset" hx-swap="innerHTML" hx-target="#a{{ i.id }}">Analisis AI</button>
+{# Pertahankan jawaban AI saat HTMX memperbarui halaman. #}
 <output id="a{{ i.id }}" hx-preserve></output></article>
 {% else %}<small>Belum ada insiden.</small>{% endfor %}</section></main>
 <script>
+// Tampilkan waktu insiden sesuai zona waktu browser.
 function dates(){document.querySelectorAll('time').forEach(el=>el.textContent=new Date(+el.dataset.ts*1000).toLocaleString('id-ID'))}
 dates();document.addEventListener('htmx:afterSwap',dates)
 </script></body></html>

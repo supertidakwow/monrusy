@@ -1,3 +1,5 @@
+//! Runtime pemantauan mandiri dan gateway HTTP Monrusy.
+
 use anyhow::{Result, ensure};
 use axum::{
     Json, Router,
@@ -20,18 +22,25 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
+/// Analisis sesuai permintaan dan cache jawaban.
 mod ai;
+/// Halaman web privat untuk gateway.
 mod dashboard;
+/// Pembacaan konfigurasi dan pemilihan mode.
 mod runtime;
+/// Penyimpanan metrik dan evaluasi aturan.
 mod store;
+/// Siklus tugas administratif dan hasilnya.
 mod tasks;
+/// Perintah bot dan pengiriman notifikasi.
 mod telegram;
 use monrusy_common::{Action, Report, Task};
 use runtime::Telegram;
-pub use runtime::{Archive, Snapshot, ViewSource, cli, start, view_source};
+pub use runtime::{Archive, Snapshot, TerminalAi, ViewSource, cli, start, view_source};
 use store::*;
 pub use store::{Incident, Sample};
 
+/// Pengaturan runtime setelah konfigurasi lama atau baru dinormalisasi.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
@@ -61,19 +70,32 @@ struct Config {
     #[serde(default = "port")]
     port: u16,
 }
+
+/// Nilai bawaan untuk konfigurasi server lama.
 fn legacy_ai() -> bool {
     true
 }
+
+/// Port HTTP lokal bawaan gateway.
 fn port() -> u16 {
     8080
 }
+
+/// Status bersama untuk database, konfigurasi, autentikasi, dan akses AI.
 struct App {
+    /// Koneksi SQLite bersama.
     db: SqlitePool,
+    /// Konfigurasi aktif dan kredensial saat proses berjalan.
     cfg: Config,
+    /// Nilai header Basic yang diharapkan gateway.
     admin: String,
+    /// Kunci untuk mencegah permintaan model ganda saat cache kosong.
     ai: Mutex<()>,
 }
+
+/// Referensi aplikasi yang dibagikan antarpekerja asinkron.
 type Shared = Arc<App>;
+/// Waktu Unix dalam detik untuk pencatatan dan evaluasi aturan.
 fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -81,10 +103,13 @@ fn now() -> i64 {
         .as_secs() as i64
 }
 
+/// Bandingkan header otorisasi dengan kredensial yang diharapkan.
 fn authorized(h: &HeaderMap, expected: &str) -> bool {
     h.get("authorization")
         .is_some_and(|v| bool::from(v.as_bytes().ct_eq(expected.as_bytes())))
 }
+
+/// Periksa autentikasi dashboard dan header tambahan pada permintaan POST.
 async fn admin(State(app): State<Shared>, req: Request, next: Next) -> Response {
     if !authorized(req.headers(), &app.admin) {
         return (
@@ -103,10 +128,14 @@ async fn admin(State(app): State<Shared>, req: Request, next: Next) -> Response 
         .insert("x-frame-options", "DENY".parse().unwrap());
     res
 }
+
+/// Catat penyebab galat di server dan kirim status 500 tanpa detail internal.
 fn internal(e: anyhow::Error) -> Code {
     eprintln!("{e}");
     Code::INTERNAL_SERVER_ERROR
 }
+
+/// Cocokkan token dengan ID mesin lalu simpan sampel yang valid.
 async fn ingest(
     State(app): State<Shared>,
     h: HeaderMap,
@@ -122,6 +151,8 @@ async fn ingest(
     app.record(&m, now()).await.map_err(internal)?;
     Ok(Code::NO_CONTENT)
 }
+
+/// Sajikan jawaban sebagai teks HTML yang di-escape untuk HTMX atau JSON untuk API.
 async fn analyze(State(app): State<Shared>, Path(id): Path<i64>, headers: HeaderMap) -> Response {
     let answer = match app.analyze(id).await {
         Ok(s) => s,
@@ -152,6 +183,8 @@ async fn analyze(State(app): State<Shared>, Path(id): Path<i64>, headers: Header
         Json(json!({"analysis":answer})).into_response()
     }
 }
+
+/// Pisahkan rute admin dari rute agen yang memeriksa token per mesin.
 fn router(app: Shared) -> Router {
     Router::new().route("/",get(dashboard::page))
  .route("/htmx.js",get(||async{([("content-type","text/javascript")],include_str!("../htmx.min.js"))}))
@@ -165,6 +198,8 @@ fn router(app: Shared) -> Router {
  .route("/api/v1/tasks/{host}/result",post(tasks::result))
  .route("/api/v1/metrics",post(ingest)).with_state(app)
 }
+
+/// Validasi konfigurasi, buka SQLite, lalu jalankan pengumpul lokal atau gateway.
 async fn launch(mut cfg: Config, doctor: bool) -> Result<()> {
     let local = cfg.id.clone();
     let m = &cfg.monitoring;
@@ -200,6 +235,7 @@ async fn launch(mut cfg: Config, doctor: bool) -> Result<()> {
             password.len() >= 16 && !cfg.agents.is_empty(),
             "Set a strong admin password and configure agents"
         );
+        // Kata sandi admin dan setiap token agen harus berbeda.
         let mut used = HashSet::from([password.clone()]);
         for (id, name) in &mut cfg.agents {
             let secret = env::var(&*name)?;
@@ -239,6 +275,7 @@ async fn launch(mut cfg: Config, doctor: bool) -> Result<()> {
         println!("Konfigurasi dan SQLite OK");
         return Ok(());
     }
+    // Hanya gateway yang membuka port HTTP.
     let listener = if local.is_none() {
         Some(tokio::net::TcpListener::bind(("127.0.0.1", port)).await?)
     } else {
@@ -277,5 +314,6 @@ async fn launch(mut cfg: Config, doctor: bool) -> Result<()> {
     Ok(())
 }
 
+/// Pengujian alur monitoring dan integrasi antarprogram.
 #[cfg(test)]
 mod tests;

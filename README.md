@@ -4,6 +4,10 @@ Pantau server Linux dan Windows dari terminal atau Telegram. Monrusy mencatat CP
 
 [Diagram alur](docs/alur.md) · [Panduan konfigurasi](docs/operasi.md) · [API gateway](docs/operasi.md#api-v1)
 
+![Panel monitor gateway dan chat AI berdampingan](docs/terminal.png)
+
+*Contoh gateway dengan data simulasi. Warna latar mengikuti terminal kamu.*
+
 ## Coba langsung
 
 Jika `monrusy` sudah ada di PATH, jalankan perintah ini untuk melihat kondisi mesin sekarang.
@@ -14,13 +18,25 @@ monrusy tui --local
 
 Mode lokal mengambil sampel setiap detik. Riwayat hanya tersedia selama sesi terminal. Kamu bisa langsung melihat delapan proses dengan penggunaan CPU tertinggi tanpa menyiapkan database, bot, atau API key.
 
+Di tab **Ringkas**, tekan `w` untuk membandingkan nilai terbaru dengan rata-rata dan puncak dari 15, 60, atau 120 sampel terakhir. Rentang waktunya mengikuti interval pengambilan sampel. Riwayat tetap menyimpan sampai 120 sampel.
+
+Mulai 80 kolom, monitor tampil di kiri dan chat AI di kanan. Di layar sempit, tekan `F2` untuk berganti panel. Untuk melihat grafik penuh, tekan `F3` saat monitor aktif. Jika panel cukup lebar, indikator CPU, RAM, dan disk berubah menjadi grafik setelah delapan sampel. Skala ketiganya 0–100%. Grafik trafik mengikuti puncak pada rentang yang dipilih. Setiap kolom grafik menampilkan nilai tertinggi jika memuat beberapa sampel. Tanda `—` berarti data tidak tersedia.
+
 | Tombol | Fungsi |
 | --- | --- |
+| `F2` | Pindah fokus antara monitor dan chat |
+| `F3` | Perbesar panel aktif atau kembali ke dua panel |
+| `F4` | Sembunyikan panel aktif dan buka panel lainnya |
+| `/` · `Esc` | Tulis pesan dari monitor atau kembali dari chat |
+| `Enter` · `PgUp` · `PgDn` | Kirim pesan atau gulir chat |
 | `1` · `2` · `3` | Buka Ringkas, Riwayat, atau Proses. Saat membaca database, tab ketiga berisi Insiden. |
+| `w` | Ganti rentang grafik dan statistik di Ringkas |
 | `Tab` · `Shift+Tab` | Pindah tab |
 | `←` · `→` | Pilih mesin di gateway |
 | `↑` · `↓` · `Home` | Gulir atau kembali ke data terbaru |
 | `?` · `q` | Lihat bantuan atau keluar |
+
+Untuk chat, [atur provider AI](docs/operasi.md#ai-opsional) di `monrusy.toml` dan aktifkan `[ai]` dengan `enabled = true`. Tekan `/`, ketik pertanyaan, lalu tekan `Enter`. Chat mengirim metrik terbaru dan hingga tiga pasang pesan sebelumnya. Gunakan `/clear` untuk menghapus riwayat sesi.
 
 ## Instalasi
 
@@ -83,3 +99,21 @@ Kirim `/start` untuk membuka menu bot. Di gateway, pilih mesin lewat `/servers`.
 Restart memerlukan izin lokal dan konfirmasi admin dalam 60 detik. AI hanya memberi saran. Pilih Ollama, OpenAI, OpenRouter, atau provider yang kompatibel dengan Chat Completions. Provider cloud dapat mengenakan biaya.
 
 [Konfigurasi Telegram](docs/operasi.md#telegram) · [Izin restart](docs/operasi.md#restart-layanan) · [Provider AI](docs/operasi.md#ai-opsional) · [systemd dan Windows Service](docs/operasi.md#layanan-dan-pengujian)
+
+## Baca dokumentasi kode
+
+Jalankan dari root repositori untuk membuat dokumentasi HTML, termasuk fungsi internal.
+
+```sh
+cargo doc --workspace --locked --no-deps --document-private-items
+```
+
+Buka `target/doc/monrusy/index.html` untuk CLI atau `target/doc/monrusy_server/index.html` untuk runtime. Pilih **Source** untuk membaca implementasinya.
+
+| Alur | Mulai dari |
+| --- | --- |
+| Perintah dan tampilan terminal | [CLI](cli/src/main.rs) → [Navigasi](cli/src/tui.rs) → [Chat](cli/src/chat.rs) → [Tampilan](cli/src/screen.rs) |
+| Konfigurasi dan startup | [Runtime](server/src/runtime.rs) → [Pemilihan mode](server/src/lib.rs) |
+| Pengumpulan metrik dan alert | [Agen](agent/src/lib.rs) → [Format data](common/src/lib.rs) → [Aturan dan penyimpanan](server/src/store.rs) |
+| Perintah dan izin restart | [Telegram](server/src/telegram.rs) → [Antrean tugas](server/src/tasks.rs) → [Kontrol layanan](services/src/lib.rs) |
+| Analisis dan cache | [Provider AI](server/src/ai.rs) → [Skema SQLite](server/src/schema.sql) |

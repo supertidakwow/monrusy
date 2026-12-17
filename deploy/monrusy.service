@@ -1,3 +1,4 @@
+# Jalankan mode yang dipilih di monrusy.toml.
 [Unit]
 Description=Monrusy monitoring
 After=network-online.target

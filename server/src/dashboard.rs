@@ -1,7 +1,10 @@
+//! Dashboard gateway yang dirender di server dengan Askama.
+
 use super::*;
 use askama::Template;
 use axum::extract::Query;
 
+/// Data ringkasan, grafik, dan insiden untuk template HTML.
 #[derive(Template)]
 #[template(path = "index.html")]
 struct Dashboard {
@@ -14,6 +17,7 @@ struct Dashboard {
     lines: [String; 3],
 }
 
+/// Pilih mesin dari parameter kueri dan ubah riwayat persentase menjadi koordinat SVG.
 pub async fn page(
     State(app): State<Shared>,
     Query(q): Query<HashMap<String, String>>,
@@ -31,6 +35,7 @@ pub async fn page(
         let m = &s.metrics;
         for (j, v) in [Some(m.cpu), Some(m.ram), m.disk].into_iter().enumerate() {
             if let Some(y) = v {
+                // Balik sumbu Y karena koordinat SVG bertambah ke bawah.
                 lines[j].push_str(&format!("{},{:.1} ", i * 5, 100. - y));
             }
         }

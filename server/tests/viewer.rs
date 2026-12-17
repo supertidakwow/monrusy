@@ -1,7 +1,10 @@
+//! Pengujian akses database oleh dashboard terminal.
+
 use anyhow::Result;
 use monrusy_server::{ViewSource, view_source};
 use std::fs;
 
+/// Pastikan pembaca tidak membuat database dan hanya menampilkan mesin lokal.
 #[tokio::test]
 async fn standalone_viewer_reads_existing_database_only() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("monrusy-view-{}", std::process::id()));

@@ -1,3 +1,4 @@
+# Abaikan hasil build, data lokal, dan kredensial.
 /target
 *.db*
 /agent.toml

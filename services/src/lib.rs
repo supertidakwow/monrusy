@@ -1,3 +1,5 @@
+//! Kontrol layanan lokal melalui systemd atau Windows Service Manager.
+
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use tokio::{
@@ -5,12 +7,17 @@ use tokio::{
     time::{Duration, timeout},
 };
 
+/// Kebijakan layanan pada mesin pelaksana.
 #[derive(Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct Services {
+    /// Izinkan kontrol layanan pada mesin ini.
     pub enabled: bool,
+    /// Nama layanan yang boleh diperiksa atau dimulai ulang.
     pub allowed: Vec<String>,
 }
+
+/// Batasi nama layanan agar tidak ditafsirkan sebagai opsi atau jalur.
 pub fn valid(name: &str) -> bool {
     (1..=100).contains(&name.len())
         && name.as_bytes()[0].is_ascii_alphanumeric()
@@ -19,6 +26,7 @@ pub fn valid(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._@-".contains(&b))
 }
 impl Services {
+    /// Tolak operasi jika kontrol layanan mati atau nama tidak diizinkan.
     pub fn check(&self, name: &str) -> Result<()> {
         ensure!(
             self.enabled && valid(name) && self.allowed.iter().any(|s| s == name),
@@ -26,17 +34,23 @@ impl Services {
         );
         Ok(())
     }
+    /// Periksa izin lokal lalu batasi waktu operasi hingga 35 detik.
     pub async fn run(&self, name: &str, restart: bool) -> Result<String> {
         self.check(name)?;
         timeout(Duration::from_secs(35), operate(name, restart)).await?
     }
 }
+
+/// Jalankan operasi melalui pengelola layanan sistem atau laporkan OS yang tidak didukung.
 #[cfg(target_os = "linux")]
 async fn operate(name: &str, restart: bool) -> Result<String> {
     systemd(std::path::Path::new("/usr/bin/systemctl"), name, restart).await
 }
+
+/// Gunakan unit layanan yang spesifik dan periksa status setelah restart.
 #[cfg(target_os = "linux")]
 async fn systemd(executable: &std::path::Path, name: &str, restart: bool) -> Result<String> {
+    // Batasi target systemd ke unit layanan.
     let unit = if name.ends_with(".service") {
         name.to_owned()
     } else {
@@ -57,6 +71,8 @@ async fn systemd(executable: &std::path::Path, name: &str, restart: bool) -> Res
     ensure!(!state.trim().is_empty(), "systemd tidak tersedia");
     Ok(format!("{name} · {}", state.trim()))
 }
+
+/// Jalankan operasi melalui pengelola layanan sistem atau laporkan OS yang tidak didukung.
 #[cfg(windows)]
 async fn operate(name: &str, restart: bool) -> Result<String> {
     let invoke = |verb: &'static str| {
@@ -80,10 +96,14 @@ async fn operate(name: &str, restart: bool) -> Result<String> {
     }
     invoke("query").await
 }
+
+/// Jalankan operasi melalui pengelola layanan sistem atau laporkan OS yang tidak didukung.
 #[cfg(not(any(windows, target_os = "linux")))]
 async fn operate(_: &str, _: bool) -> Result<String> {
     anyhow::bail!("OS tidak didukung")
 }
+
+/// Pastikan hanya nama yang valid dan terdaftar dapat dijalankan.
 #[test]
 fn deny_by_default() {
     let s = Services {
@@ -96,6 +116,7 @@ fn deny_by_default() {
     assert!(Services::default().check("web").is_err());
 }
 
+/// Uji urutan restart dan pemeriksaan status dengan systemctl tiruan.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn isolated_restart() -> Result<()> {

@@ -1,6 +1,9 @@
+//! Pengujian integrasi dengan SQLite di memori dan provider tiruan.
+
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
+/// Siapkan gateway dengan 50 identitas agen uji.
 pub(super) async fn fixture() -> Shared {
     let mut cfg: Config = toml::from_str(include_str!("../../server.example.toml")).unwrap();
     cfg.agents = (0..50)
@@ -13,6 +16,8 @@ pub(super) async fn fixture() -> Shared {
         ai: Mutex::new(()),
     })
 }
+
+/// Buat sampel dasar untuk simulasi aturan.
 pub(super) fn metrics() -> Metrics {
     Metrics {
         id: "node0".into(),
@@ -24,6 +29,8 @@ pub(super) fn metrics() -> Metrics {
         uptime: 100,
     }
 }
+
+/// Uji durasi, lonjakan trafik, status offline, pemulihan, dan retensi.
 #[tokio::test]
 async fn durations_spike_offline_recovery_and_expiry() -> Result<()> {
     let app = fixture().await;
@@ -56,6 +63,7 @@ async fn durations_spike_offline_recovery_and_expiry() -> Result<()> {
     Ok(())
 }
 
+/// Uji 50 agen dan pastikan hanya permintaan eksplisit yang memanggil AI.
 #[tokio::test]
 async fn fleet_and_explicit_ai_only() -> Result<()> {
     let mut app = fixture().await;
@@ -120,6 +128,7 @@ async fn fleet_and_explicit_ai_only() -> Result<()> {
     Ok(())
 }
 
+/// Periksa autentikasi, penyamaran ID mesin, cache model, dan pencatatan token.
 #[tokio::test]
 async fn cloud_key_privacy_and_model_cache() -> Result<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -163,6 +172,7 @@ async fn cloud_key_privacy_and_model_cache() -> Result<()> {
     Ok(())
 }
 
+/// Pastikan URL kustom aman dan endpoint bawaan tetap digunakan.
 #[test]
 fn cloud_destinations() -> Result<()> {
     let mut cfg: Config = toml::from_str(include_str!("../../server.example.toml"))?;
@@ -184,6 +194,7 @@ fn cloud_destinations() -> Result<()> {
     Ok(())
 }
 
+/// Uji nama provider kustom dan pembatasan variabel kunci.
 #[test]
 fn custom_provider_settings() -> Result<()> {
     let mut cfg: Config = toml::from_str(
@@ -209,6 +220,7 @@ fn custom_provider_settings() -> Result<()> {
     Ok(())
 }
 
+/// Uji pemilik konfirmasi, masa berlaku, pembatalan, dan perebutan tugas.
 #[tokio::test]
 async fn restart_confirmation_is_single_use_and_bound_to_machine_and_admin() -> Result<()> {
     let app = fixture().await;
@@ -240,6 +252,7 @@ async fn restart_confirmation_is_single_use_and_bound_to_machine_and_admin() -> 
     Ok(())
 }
 
+/// Pastikan jeda notifikasi tidak menghentikan pencatatan insiden lokal.
 #[tokio::test]
 async fn local_mute_and_overrides_keep_monitoring() -> Result<()> {
     let mut app = fixture().await;

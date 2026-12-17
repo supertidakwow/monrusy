@@ -1,9 +1,12 @@
+//! Pengujian panduan konfigurasi melalui binary CLI.
+
 use std::{
     fs,
     io::Write,
     process::{Command, Stdio},
 };
 
+/// Pastikan setiap mode dapat dibuat dan konfigurasi lama tetap utuh.
 #[test]
 fn wizard_creates_all_modes_and_preserves_existing_config() {
     let root = std::env::temp_dir().join(format!("monrusy-init-{}", std::process::id()));

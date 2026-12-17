@@ -1,12 +1,15 @@
+# Pantau mesin ini tanpa gateway.
 mode = "standalone"
 id = "node01"
 database = "sqlite://monrusy-local.db?mode=rwc"
 
+# Isi ID pengguna Telegram yang boleh mengirim perintah.
 [telegram]
 enabled = false
 token_env = "TELEGRAM_BOT_TOKEN"
 admin_ids = []
 
+# Aktifkan analisis hanya jika diperlukan.
 [ai]
 enabled = false
 provider = "ollama"
@@ -16,11 +19,13 @@ model = "qwen2.5:3b"
 interval_seconds = 15
 retention_days = 7
 
+# Ambang pemakaian dalam persen.
 [rules]
 cpu = 90
 ram = 90
 disk = 85
 
+# Izinkan hanya layanan yang boleh dikelola admin.
 [services]
 enabled = false
 allowed = []

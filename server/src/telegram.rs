@@ -1,12 +1,17 @@
+//! Bot Telegram untuk pemantauan dan kontrol layanan oleh admin.
+
 use super::*;
 use serde_json::Value;
 
+/// Klien Telegram untuk satu tujuan percakapan.
 struct Bot {
     app: Shared,
     client: reqwest::Client,
     base: String,
     chat: i64,
 }
+
+/// Validasi konfigurasi lalu pisahkan polling perintah dari pengiriman notifikasi.
 pub fn start(app: Shared, doctor: bool) -> Result<()> {
     let tg = app.cfg.telegram.as_ref();
     if tg.is_some_and(|t| !t.enabled) {
@@ -67,6 +72,7 @@ pub fn start(app: Shared, doctor: bool) -> Result<()> {
     Ok(())
 }
 impl Bot {
+    /// Kirim permintaan Bot API dan periksa status HTTP serta hasil Telegram.
     async fn api(&self, method: &str, body: Value) -> Result<Value> {
         let result: Value = self
             .client
@@ -80,6 +86,7 @@ impl Bot {
         ensure!(result["ok"] == true, "telegram rejected request");
         Ok(result)
     }
+    /// Pecah teks panjang pada batas karakter agar setiap pesan muat.
     async fn send(&self, msg: &str) -> Result<()> {
         let chars: Vec<_> = msg.chars().collect();
         for part in chars.chunks(3500) {
@@ -91,6 +98,7 @@ impl Bot {
         }
         Ok(())
     }
+    /// Kirim pesan tertua dan hapus dari antrean setelah berhasil.
     async fn notify(&self) -> Result<bool> {
         let next: Option<(i64, String)> =
             sqlx::query_as("SELECT rowid,message FROM notifications ORDER BY rowid LIMIT 1")
@@ -106,6 +114,7 @@ impl Bot {
             .await?;
         Ok(true)
     }
+    /// Periksa chat dan pengirim untuk pesan maupun tombol sebelum menjalankan perintah.
     async fn poll(&self, offset: &mut i64) -> Result<()> {
         let updates = self
             .api(
@@ -134,6 +143,7 @@ impl Bot {
                 .as_ref()
                 .map(|t| t.admin_ids.as_slice())
                 .unwrap_or_default();
+            // Tanpa daftar admin, hanya pemilik chat privat yang boleh memberi perintah.
             let allowed = if admins.is_empty() {
                 admin == self.chat && self.chat > 0
             } else {
@@ -161,6 +171,7 @@ impl Bot {
         }
         Ok(())
     }
+    /// Kirim tombol dengan data callback sesuai tindakan.
     async fn menu(&self, title: &str, rows: &[&[(&str, &str)]]) -> Result<String> {
         let keys: Vec<Vec<Value>> = rows
             .iter()
@@ -177,6 +188,7 @@ impl Bot {
         .await?;
         Ok(String::new())
     }
+    /// Tampilkan mesin terdaftar dalam kelompok berisi maksimal 25 mesin.
     async fn server_menu(&self) -> Result<String> {
         let hosts = self.app.hosts().await?;
         let mut ids = self.app.cfg.agents.keys().collect::<Vec<_>>();
@@ -204,6 +216,7 @@ impl Bot {
         Ok(String::new())
     }
 
+    /// Pilih mesin aktif per admin lalu arahkan perintah ke data, AI, atau antrean tugas.
     async fn handle(&self, admin: i64, text: &str) -> Result<String> {
         let args: Vec<_> = text.split_whitespace().collect();
         let app = &self.app;
@@ -259,6 +272,7 @@ impl Bot {
         let host = if let Some(id) = &app.cfg.id {
             id.clone()
         } else {
+            // Pilihan mesin disimpan terpisah untuk setiap admin.
             let selected: Option<String> =
                 sqlx::query_scalar("SELECT host FROM selections WHERE admin=?")
                     .bind(admin)
@@ -426,6 +440,7 @@ impl Bot {
         }
         Ok(format!("{host} · permintaan diterima"))
     }
+    /// Susun hasil perintah status, daftar mesin, insiden aktif, dan analisis.
     async fn command(&self, text: &str) -> Result<String> {
         let args: Vec<_> = text.split_whitespace().collect();
         let lines: Vec<String> = match args.as_slice() {
@@ -481,6 +496,7 @@ impl Bot {
     }
 }
 
+/// Uji penyaringan chat dan pengirim serta penghapusan pesan terkirim.
 #[tokio::test]
 async fn chat_filter_and_delivery() -> Result<()> {
     let app = crate::tests::fixture().await;
@@ -533,6 +549,7 @@ async fn chat_filter_and_delivery() -> Result<()> {
     Ok(())
 }
 
+/// Uji tombol menu, daftar izin, dan konfirmasi sekali pakai.
 #[tokio::test]
 async fn menu_and_private_confirmation() -> Result<()> {
     let mut app = crate::tests::fixture().await;

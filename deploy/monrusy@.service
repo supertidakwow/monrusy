@@ -1,3 +1,4 @@
+# Gunakan nama instans agent atau server untuk memilih binary dan konfigurasi.
 [Unit]
 Description=Monrusy %i
 After=network-online.target

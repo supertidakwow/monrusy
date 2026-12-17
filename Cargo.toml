@@ -1,3 +1,4 @@
+# Bagikan versi dan fitur dependensi antar-crate.
 [workspace]
 resolver="2"
 members=["agent","common","server","services","cli"]

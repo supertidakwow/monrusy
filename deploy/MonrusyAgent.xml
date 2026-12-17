@@ -4,6 +4,7 @@
   <description>Read-only server metrics</description>
   <executable>%BASE%\monrusy-agent.exe</executable>
   <arguments>"%BASE%\agent.toml"</arguments>
+  <!-- Baca token agen dari file lokal. -->
   <env name="MONRUSY_TOKEN_FILE" value="%BASE%\agent.key"/>
   <serviceaccount>
     <domain>NT AUTHORITY</domain>
