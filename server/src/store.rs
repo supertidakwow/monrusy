@@ -164,7 +164,7 @@ impl App {
             ("Network", state.spike(m.bytes_sec as f64, r.sigma)),
         ];
         for (kind, on) in flags {
-            // A gap resets the timer, but cannot prove recovery of an existing incident.
+            // Keep incidents open across gaps.
             if !on && ((kind == "CPU" && m.cpu > r.cpu) || (kind == "RAM" && m.ram > r.ram)) {
                 continue;
             }

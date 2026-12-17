@@ -1,148 +1,85 @@
 # Monrusy
 
-Monitor Linux dan Windows dengan satu binary Rust. Mode **standalone** mengumpulkan metrik, mengevaluasi aturan dan menyimpan riwayat di mesin yang dipantau. Telegram dan AI opsional. Monitoring, menu, notifikasi dan restart layanan tidak memanggil model AI.
+Pantau server Linux dan Windows dari terminal atau Telegram. Monrusy mencatat CPU, RAM, disk, trafik jaringan, dan uptime. **Monitoring dan peringatan berjalan tanpa token AI.** Model hanya dipanggil saat kamu meminta analisis.
 
-| Mode | Proses | Telegram | Koneksi |
-| --- | --- | --- | --- |
-| `standalone` (default) | Satu per mesin | Satu bot per mesin | Tanpa listener HTTP, tanpa gateway |
-| `connect` | Agen pada mesin yang dipantau | Dikelola gateway | HTTPS keluar ke gateway |
-| `gateway` | Pusat untuk banyak agen | Satu bot untuk semua mesin | Axum di loopback dan dashboard privat |
+[Diagram alur](docs/alur.md) · [Panduan konfigurasi](docs/operasi.md) · [API gateway](docs/operasi.md#api-v1)
 
-Jika mesin standalone mati total, botnya juga berhenti. Gunakan gateway di mesin lain untuk mendeteksi hilangnya heartbeat. Jangan jalankan dua proses polling dengan token bot yang sama.
+## Coba langsung
 
-## Mulai dari standalone
+Jika `monrusy` sudah ada di PATH, jalankan perintah ini untuk melihat kondisi mesin sekarang.
 
-Unduh artefak CI sesuai OS atau build dengan Rust stable dan compiler C (Windows memakai MSVC Build Tools). Dari root repositori:
+```sh
+monrusy tui --local
+```
+
+Mode lokal mengambil sampel setiap detik. Riwayat hanya tersedia selama sesi terminal. Kamu bisa langsung melihat delapan proses dengan penggunaan CPU tertinggi tanpa menyiapkan database, bot, atau API key.
+
+| Tombol | Fungsi |
+| --- | --- |
+| `1` · `2` · `3` | Buka Ringkas, Riwayat, atau Proses. Saat membaca database, tab ketiga berisi Insiden. |
+| `Tab` · `Shift+Tab` | Pindah tab |
+| `←` · `→` | Pilih mesin di gateway |
+| `↑` · `↓` · `Home` | Gulir atau kembali ke data terbaru |
+| `?` · `q` | Lihat bantuan atau keluar |
+
+## Instalasi
+
+Unduh artefak untuk OS kamu dari [GitHub Actions](https://github.com/supertidakwow/monrusy/actions/workflows/ci.yml) atau build dari root repositori dengan Rust stable dan compiler C. Di Windows, gunakan MSVC Build Tools.
 
 ```sh
 cargo build --release --locked -p monrusy
-./target/release/monrusy init
 ```
 
-Pada Windows gunakan `target\release\monrusy.exe`. Perintah berikut mengasumsikan binary berada di PATH. Pilih 1 atau Enter. Masukkan ID mesin, ID pengguna Telegram numerik untuk chat privat dan pilihan AI serta layanan. Kosongkan ID Telegram untuk memantau lokal saja. `init` menulis `monrusy.toml` dan menolak menimpa file yang ada. [Contoh konfigurasi](monrusy.example.toml) juga bisa disalin langsung.
+Tambahkan direktori `target/release` ke PATH atau panggil binary langsung dengan `./target/release/monrusy` di Linux dan `.\target\release\monrusy.exe` di Windows.
 
-Untuk Telegram, buat bot lewat @BotFather, buka chat privat bot dan kirim `/start`. Pasang token di environment proses. Contoh Bash berikut menyembunyikan input.
+## Pilih cara memantau
 
-```bash
-read -rs -p 'Token bot: ' TELEGRAM_BOT_TOKEN
-export TELEGRAM_BOT_TOKEN
+```mermaid
+flowchart TD
+    A{"Perlu menyimpan riwayat atau menerima alert?"}
+    A -->|Tidak| B["monrusy tui --local"]
+    A -->|Ya| C{"Perlu satu bot untuk banyak mesin atau deteksi mati total?"}
+    C -->|Tidak| D["Standalone di mesin yang dipantau"]
+    C -->|Ya| E["Gateway di mesin terpisah"]
+    F["Connect di tiap mesin"] -->|Metrik via HTTPS| E
+    D --> G["SQLite lokal"]
+    E --> H["SQLite dan dashboard privat"]
+    D -.->|Opsional| I["Telegram per mesin"]
+    E -.->|Opsional| J["Telegram terpusat"]
+```
+
+### Satu mesin
+
+Jalankan panduan konfigurasi, pilih **1 — Standalone**, lalu tekan Enter untuk melewati fitur yang belum diperlukan.
+
+```sh
+monrusy init
 monrusy doctor
 monrusy start
 ```
 
-Gunakan `monrusy status` dari terminal lain dengan direktori kerja yang sama. Sampel pertama tersedia setelah satu interval. `monrusy doctor` memeriksa konfigurasi, ketersediaan kredensial dan membuka SQLite bila digunakan. Validitas token eksternal baru diketahui saat layanan dihubungi. `monrusy version` menampilkan versi. Sertakan path konfigurasi setelah perintah, misalnya `monrusy start /etc/monrusy/monrusy.toml`. Path database relatif mengikuti direktori kerja proses.
+Biarkan proses berjalan. Di terminal kedua, buka direktori yang sama dan jalankan `monrusy tui`. Sampel pertama muncul setelah sekitar 15 detik dengan pengaturan bawaan. Gunakan `monrusy status` untuk ringkasan teks.
 
-### Telegram
+Konfigurasi tersimpan di `monrusy.toml`. Lihat [contoh konfigurasi](monrusy.example.toml). Jika kamu mengaktifkan Telegram, atur `TELEGRAM_BOT_TOKEN` sebelum menjalankan `doctor`. Simpan semua kunci di lingkungan proses.
 
-```toml
-[telegram]
-enabled = true
-token_env = "TELEGRAM_BOT_TOKEN"
-admin_ids = [123456789]
-```
+### Banyak mesin
 
-Untuk grup privat, isi juga `chat_id` numerik grup serta daftar ID admin. Pesan dan callback diperiksa berdasarkan chat dan pengirim. Seluruh anggota grup bisa membaca balasan, daftar proses dan notifikasi. Gunakan chat tepercaya. Long polling memerlukan webhook bot dinonaktifkan.
+Jalankan `monrusy init gateway.toml` dan pilih **3 — Gateway** di mesin pusat. Di setiap mesin yang dipantau, jalankan `monrusy init node.toml` dan pilih **2 — Connect**. Gunakan token unik per mesin dan HTTPS untuk koneksi jarak jauh.
 
-| Perintah | Fungsi |
+Gateway dapat memperingatkan kamu saat mesin lain berhenti mengirim data. Jika mesin standalone mati total, bot di mesin itu juga berhenti. [Panduan gateway](docs/operasi.md#gateway-opsional) mencakup autentikasi, koneksi agen, dan dashboard.
+
+## Telegram dan AI
+
+Kirim `/start` untuk membuka menu bot. Di gateway, pilih mesin lewat `/servers`.
+
+| Tujuan | Perintah |
 | --- | --- |
-| `/start`, `/menu` | Tombol interaktif untuk navigasi dan refresh |
-| `/servers`, `/select node01` | Pilihan mesin tersimpan per admin di gateway |
-| `/status`, `/status node01`, `/cpu`, `/ram`, `/uptime` | Sampel terbaru |
-| `/resources`, `/top`, `/disk`, `/network` | Proses CPU tertinggi tanpa argumen, kapasitas volume dan total trafik per antarmuka |
-| `/history`, `/alerts`, `/incidents` | Ringkasan 120 sampel, insiden aktif semua mesin dan riwayat mesin pilihan |
-| `/settings`, `/rules`, `/rules disk 85` | Atur ambang cpu, ram atau disk 0–100% per mesin |
-| `/mute 30m`, `/unmute` | Hentikan alert dan pemulihan baru selama 1–1440 menit. Riwayat tetap dicatat |
-| `/services`, `/service nginx`, `/restart nginx` | Status layanan dan permintaan restart dengan konfirmasi |
-| `/audit` | 20 tindakan terbaru untuk mesin terpilih |
-| `/ai`, `/diagnose`, `/ask Kenapa CPU tinggi?`, `/analyze 1`, `/usage` | Analisis dan statistik penggunaan AI |
+| Periksa kondisi mesin | `/status`, `/top`, `/history` |
+| Tinjau insiden | `/alerts`, `/incidents` |
+| Ubah ambang atau jeda peringatan | `/rules disk 85`, `/mute 30m` |
+| Kelola layanan yang diizinkan | `/services`, `/restart nginx`, `/audit` |
+| Minta analisis AI | `/diagnose`, `/ask Kenapa CPU tinggi?`, `/analyze 1` |
 
-Pengaturan dari Telegram tersimpan di SQLite, mengesampingkan nilai TOML per mesin. Hasil tugas pemeriksaan dan restart dikirim lewat antrean. Bila Telegram gagal, monitoring terus berjalan dan pengiriman dicoba lagi. Pesan dapat terkirim ulang bila koneksi terputus saat pengiriman.
+Restart memerlukan izin lokal dan konfirmasi admin dalam 60 detik. AI hanya memberi saran. Pilih Ollama, OpenAI, OpenRouter, atau provider yang kompatibel dengan Chat Completions. Provider cloud dapat mengenakan biaya.
 
-### Restart layanan
-
-Aktifkan secara eksplisit pada mesin standalone atau agen connect. Hanya izinkan nama unit systemd atau nama internal Windows Service yang dikelola administrator tepercaya.
-
-```toml
-[services]
-enabled = true
-allowed = ["nginx", "postgresql"]
-```
-
-Pilih layanan dan tekan Konfirmasi dalam 60 detik. Hanya admin peminta bisa menyetujui satu kali untuk mesin dan layanan tersebut. Perubahan mesin aktif tidak mengalihkan tugas. AI tidak dapat menjalankan tindakan. Tidak ada akses shell bebas. Agen mengecek izin lokal sebelum memanggil systemctl atau sc.exe. Beri akun layanan izin minimum untuk unit yang dipilih melalui polkit atau Windows service ACL. Hindari akses root dan jangan izinkan layanan yang konfigurasi atau executable-nya bisa ditulis agen.
-
-Setelah konfirmasi, tugas berlaku 60 detik dan hanya bisa diambil satu kali. Sinkronkan jam mesin. Agen menyimpan bukti penerimaan restart di `monrusy-receipts/` pada direktori kerja yang harus persisten dan dapat ditulis. Jika hasil tidak diketahui setelah timeout, periksa status dahulu. Restart tidak dicoba ulang otomatis. Windows menggunakan stop lalu start, sehingga kegagalan di tengah dapat meninggalkan layanan berhenti.
-
-## Gateway opsional
-
-1. Pada gateway jalankan `monrusy init gateway.toml`, pilih 3. Atur `MONRUSY_ADMIN` sebagai kata sandi Basic untuk pengguna `admin`. Isi `NODE01_TOKEN` dengan kunci unik minimal 16 karakter, misalnya hasil `openssl rand -hex 32`. Tambahkan ID dan nama environment variable lain ke tabel `[agents]`. Gunakan token berbeda per mesin.
-2. Jalankan `monrusy start gateway.toml`. Dashboard lokal tersedia di 127.0.0.1 port 8080. Untuk akses jarak jauh gunakan reverse proxy HTTPS privat yang meneruskan Authorization, misalnya Caddy dengan sertifikat valid. Batasi akses ke jaringan tepercaya.
-3. Pada setiap mesin jalankan `monrusy init node.toml`, pilih 2, isi ID terdaftar dan origin gateway HTTPS. Atur `MONRUSY_TOKEN` sesuai kunci mesin atau gunakan `MONRUSY_TOKEN_FILE` (diprioritaskan). Jalankan `monrusy start node.toml`. Cek dengan `monrusy status node.toml`. Hanya gateway memerlukan kunci AI dan Telegram.
-4. Amankan gateway seperti sistem administrasi. Gateway tepercaya dapat mengirim tugas ke agen. Aktifkan izin restart lokal hanya jika diperlukan. Agen tidak membuka port masuk. Tanpa gateway yang dapat dijangkau, sampel gagal dikirim dan agen mencoba lagi dengan sampel baru.
-
-### Kompatibilitas
-
-Konfigurasi lama tanpa mode dikenali melalui `server` untuk connect atau `[agents]` untuk gateway. Binary `monrusy-agent` dan `monrusy-server` tetap tersedia lewat `cargo build --release --workspace --locked`. [Contoh agen lama](agent.example.toml) dan [contoh gateway lama](server.example.toml) tetap didukung. Chat privat lama menggunakan `TELEGRAM_CHAT_ID` sebagai ID admin. Grup wajib menambahkan `[telegram]` dengan `enabled=true` dan `admin_ids`. Backup SQLite sebelum upgrade. Tabel baru dibuat saat startup. Gunakan file database terpisah untuk setiap mode dan mesin. Upgrade gateway dan agen agar fitur tugas tersedia.
-
-## Metrik dan penyimpanan
-
-- Default 15 detik per sampel, retensi 7 hari. Sesuaikan `[monitoring]` dengan `interval_seconds` (1–3600) dan `retention_days` (1–365). Atur `offline_seconds` di gateway lebih besar dari interval seluruh agen.
-- CPU >90% selama 300 detik, RAM >90% selama 180 detik, disk tertinggi >85% atau kehilangan heartbeat 60 detik memicu insiden. Atur di `[rules]`. Gateway memeriksa mesin yang pernah mengirim sampel setiap 5 detik.
-- Trafik memakai byte masuk dan keluar per detik. Ambang lonjakan memakai rata-rata dan tiga simpangan baku dari 10–60 sampel sebelumnya, dengan minimum simpangan 1024 B/s.
-- Retensi berlaku untuk sampel, antrean notifikasi, tugas dan cache tanya jawab. Status terbaru, insiden, analisis insiden, pengaturan, penggunaan dan audit tetap tersimpan. Lindungi direktori data dan backup seperti data administratif.
-
-## AI opsional
-
-Gunakan tabel berikut pada standalone atau gateway. Untuk Ollama lokal pilih `provider = "ollama"`, jalankan Ollama dan unduh model dengan `ollama pull qwen2.5:3b`. Untuk cloud pilih model yang mendukung Chat Completions.
-
-```toml
-[ai]
-enabled = true
-provider = "custom"
-provider_name = "Gateway Saya"
-api_base_url = "https://gateway.example.com/v1"
-api_key_env = "GATEWAY_API_KEY"
-model = "nama-model"
-```
-
-| Provider | Model contoh | Environment |
-| --- | --- | --- |
-| ollama | qwen2.5:3b | Tidak perlu |
-| openai | gpt-4.1-mini | OPENAI_API_KEY |
-| openrouter | openai/gpt-4.1-mini | OPENROUTER_API_KEY |
-| custom / compatible | ID dari gateway model | MONRUSY_AI_API_KEY atau nama berakhiran _API_KEY |
-
-Kunci hanya di environment. Rig mengirim metrik tanpa ID host dan pertanyaan pengguna atau jenis insiden saat diminta. Jangan masukkan rahasia dalam pertanyaan. Pertanyaan ikut tersimpan di cache lokal. Endpoint kustom memakai Bearer dan akhiran `/chat/completions`. Gunakan HTTPS kecuali loopback. Tidak ada fallback ke provider lain. Batas keluaran 512 token, timeout 90 detik. Cache terpisah per provider, endpoint, model dan insiden atau sampel serta pertanyaan. Penggunaan menghitung respons sukses, termasuk jumlah respons tanpa laporan token. Provider cloud bisa mengenakan biaya.
-
-## Layanan dan pengujian
-
-**Linux** — Pasang binary di `/usr/local/bin/monrusy`, konfigurasi di `/etc/monrusy/monrusy.toml` dan variabel rahasia dalam `/etc/monrusy/monrusy.env` (root, 0600). Salin [unit systemd](deploy/monrusy.service) ke /etc/systemd/system/. Jalankan `systemctl daemon-reload` lalu `systemctl enable --now monrusy`. State tersimpan di /var/lib/monrusy. DynamicUser dapat membatasi volume yang terlihat. Gunakan akun khusus bila perlu delegasi izin restart.
-
-**Windows** — Gunakan [WinSW](https://github.com/winsw/winsw/releases) bernama `MonrusyService.exe`, [XML layanan](deploy/MonrusyService.xml), `monrusy.exe` dan `monrusy.toml` dalam direktori yang hanya dapat diubah administrator. Buat `%ProgramData%\Monrusy\state` dan beri LocalService izin tulis hanya pada direktori state. Sediakan environment untuk proses service secara aman. Jalankan `.\MonrusyService.exe install` dan `.\MonrusyService.exe start` dari PowerShell administrator.
-
-Jalankan `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, dan `cargo test --workspace --locked`. CI menjalankan pemeriksaan di Linux dan Windows serta mengemas binary dan contoh konfigurasi.
-
-## API v1
-
-Semua rute di bawah memakai prefiks `/api/v1`. Waktu berupa Unix detik. Gunakan HTTP Basic admin untuk dashboard, riwayat dan analisis. Ingest, status agen dan tugas memakai Bearer.
-
-| Metode dan rute | Hasil |
-| --- | --- |
-| POST /metrics | Bearer token per agen, JSON seperti di bawah, sukses 204 |
-| GET /servers | Status dan sampel terakhir tiap mesin |
-| GET /servers/{id}/metrics | Maksimal 40.320 sampel, urut dari paling lama |
-| GET /incidents | Maksimal 500 insiden, aktif lebih dulu |
-| POST /incidents/{id}/analyze | Sertakan header `X-Monrusy: 1`, hasil JSON dengan field `analysis`, 404 jika ID tidak ada, 503 jika model gagal |
-
-```json
-{"id":"node01","os":"linux","cpu":34.2,"ram":58.5,"disk":77.0,"bytes_sec":10240,"uptime":300}
-```
-
-Endpoint tambahan menggunakan Bearer token agen terikat ID mesin.
-
-| Metode dan rute | Fungsi |
-| --- | --- |
-| GET /agents/{id}/status | Waktu heartbeat terakhir dan status online |
-| POST /tasks/{id} | Ambil satu tugas mesin secara atomik atau 204 |
-| POST /tasks/{id}/result | Laporkan ID tugas dan hasil. Duplikat ditolak dengan 409 |
-
-Dashboard menggunakan Askama dan HTMX 2.0.4 dengan lisensi yang disertakan.
+[Konfigurasi Telegram](docs/operasi.md#telegram) · [Izin restart](docs/operasi.md#restart-layanan) · [Provider AI](docs/operasi.md#ai-opsional) · [systemd dan Windows Service](docs/operasi.md#layanan-dan-pengujian)

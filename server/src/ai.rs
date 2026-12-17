@@ -119,7 +119,7 @@ impl Config {
             .base_url(endpoint)
             .with_client(http)
             .build();
-        // Explicit Chat Completions instead of Rig's default Responses API.
+        // Use Chat Completions.
         let model = openai::CompletionModel::new(client, &self.model);
         let limit = if self.provider == Provider::OpenAI {
             json!({"max_completion_tokens":512})

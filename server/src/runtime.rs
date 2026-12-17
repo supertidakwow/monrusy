@@ -204,3 +204,103 @@ fn new_and_legacy_modes() -> Result<()> {
     assert!(parse("mode='standalone'\nid='foo'\nserver='https://test'").is_err());
     Ok(())
 }
+
+/// Read-only monitoring data.
+pub enum ViewSource {
+    Local(String),
+    Archive(Archive),
+}
+
+pub struct Archive {
+    app: Box<App>,
+    pub standalone: bool,
+}
+
+pub struct Snapshot {
+    pub hosts: Vec<String>,
+    pub selected: String,
+    pub online: bool,
+    pub samples: Vec<Sample>,
+    pub incidents: Vec<Incident>,
+    pub active: i64,
+}
+
+pub fn view_source(path: &str) -> Result<ViewSource> {
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    let cfg = match parse(&std::fs::read_to_string(path)?)? {
+        Mode::Node(node) => return Ok(ViewSource::Local(node.id().to_owned())),
+        Mode::Monitor(cfg) => *cfg,
+    };
+    let options = cfg
+        .database
+        .parse::<SqliteConnectOptions>()?
+        .create_if_missing(false)
+        .read_only(true)
+        .busy_timeout(Duration::from_millis(250));
+    let db = SqlitePoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(1))
+        .connect_lazy_with(options);
+    Ok(ViewSource::Archive(Archive {
+        standalone: cfg.id.is_some(),
+        app: Box::new(App {
+            cfg,
+            db,
+            admin: String::new(),
+            ai: Mutex::new(()),
+        }),
+    }))
+}
+
+impl Archive {
+    pub async fn close(self) {
+        self.app.db.close().await;
+    }
+
+    pub async fn snapshot(&self, preferred: &str) -> Result<Snapshot> {
+        let cfg = &self.app.cfg;
+        let mut hosts: Vec<_> = cfg.id.iter().chain(cfg.agents.keys()).cloned().collect();
+        hosts.sort();
+        let selected = hosts
+            .iter()
+            .find(|s| s.as_str() == preferred)
+            .or(hosts.first())
+            .ok_or_else(|| anyhow::anyhow!("Tidak ada mesin"))?
+            .clone();
+        let samples = self.app.history(&selected, 120).await?;
+        let stale = if self.standalone {
+            cfg.rules
+                .offline_seconds
+                .max(3 * cfg.monitoring.interval_seconds as i64)
+        } else {
+            cfg.rules.offline_seconds
+        };
+        let online = samples.last().is_some_and(|s| now() - s.at < stale);
+        let rows:Vec<(i64,String,i64,Option<i64>)>=sqlx::query_as(
+            "SELECT id,kind,opened,closed FROM incidents WHERE host=? ORDER BY closed IS NULL DESC,id DESC LIMIT 120")
+            .bind(&selected).fetch_all(&self.app.db).await?;
+        let active =
+            sqlx::query_scalar("SELECT COUNT(*) FROM incidents WHERE host=? AND closed IS NULL")
+                .bind(&selected)
+                .fetch_one(&self.app.db)
+                .await?;
+        let incidents = rows
+            .into_iter()
+            .map(|(id, kind, opened, closed)| Incident {
+                id,
+                host: selected.clone(),
+                kind,
+                opened,
+                closed,
+            })
+            .collect();
+        Ok(Snapshot {
+            hosts,
+            selected,
+            online,
+            samples,
+            incidents,
+            active,
+        })
+    }
+}

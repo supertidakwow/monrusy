@@ -154,7 +154,7 @@ async fn poll_once(
     if let Action::Restart(name) = &task.action
         && services.check(name).is_ok()
     {
-        // A second delivery must never repeat a restart, including after a process crash.
+        // Deduplicate restarts across crashes.
         let dir = std::path::Path::new("monrusy-receipts");
         std::fs::create_dir_all(dir)?;
         std::fs::File::create_new(dir.join(format!("task-{}", task.id)))?;
@@ -175,28 +175,44 @@ async fn poll_once(
     Ok(())
 }
 
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub name: String,
+    pub cpu: f32,
+    pub mib: u64,
+}
+
+pub async fn top_processes() -> Vec<ProcessInfo> {
+    let mut sys = System::new();
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    let mut ps: Vec<_> = sys.processes().values().collect();
+    ps.sort_by(|a, b| b.cpu_usage().total_cmp(&a.cpu_usage()));
+    ps.into_iter()
+        .take(8)
+        .map(|p| ProcessInfo {
+            pid: p.pid().as_u32(),
+            name: p
+                .name()
+                .to_string_lossy()
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect(),
+            cpu: p.cpu_usage(),
+            mib: p.memory() / 1048576,
+        })
+        .collect()
+}
+
 pub async fn execute(action: &Action, services: &Services) -> String {
     match action {
-        Action::Top => {
-            let mut sys = System::new();
-            sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-            tokio::time::sleep(Duration::from_millis(350)).await;
-            sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-            let mut ps: Vec<_> = sys.processes().values().collect();
-            ps.sort_by(|a, b| b.cpu_usage().total_cmp(&a.cpu_usage()));
-            ps.iter()
-                .take(8)
-                .map(|p| {
-                    format!(
-                        "{} · {:.1}% CPU · {} MiB",
-                        p.name().to_string_lossy(),
-                        p.cpu_usage(),
-                        p.memory() / 1048576
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        }
+        Action::Top => top_processes()
+            .await
+            .into_iter()
+            .map(|p| format!("{} · {:.1}% CPU · {} MiB", p.name, p.cpu, p.mib))
+            .collect::<Vec<_>>()
+            .join("\n"),
         Action::Disk => Disks::new_with_refreshed_list()
             .iter()
             .filter(|d| d.total_space() > 0)
@@ -291,4 +307,10 @@ pub async fn status(cfg: &Config) -> Result<()> {
         None => println!("{} · belum ada sampel", cfg.id),
     }
     Ok(())
+}
+
+impl Config {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
 }
