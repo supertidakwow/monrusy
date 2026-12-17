@@ -3,9 +3,22 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use monrusy_server::{Sample, TerminalAi};
 
+/// Contoh pertanyaan yang bisa disalin ke draf.
+pub const EXAMPLES: [&str; 3] = [
+    "What should I check first?",
+    "Is memory running low?",
+    "How full is the disk?",
+];
+
 /// Draf, jawaban, dan permintaan untuk mesin yang sedang dipilih.
 #[derive(Default)]
 pub struct Chat {
+    /// Indeks pilihan dari hasil pencarian saat ini.
+    pub selected: usize,
+    /// Hasil terakhir perintah lokal, terpisah dari riwayat model.
+    pub local: Option<(String, String)>,
+    /// Daftar metadata di komputer yang menjalankan terminal.
+    pub skills: Vec<crate::skills::Skill>,
     pub client: Option<TerminalAi>,
     pub input: String,
     pub history: Vec<(String, String)>,
@@ -21,15 +34,81 @@ impl Chat {
         }
         self.input.clear();
         self.history.clear();
+        self.selected = 0;
+        self.local = None;
         self.scroll = 0;
         if self.client.is_some() {
             self.notice.clear();
         }
     }
 
+    /// Tangani pilihan menu sebelum input biasa atau pengiriman pesan AI.
+    fn slash(&mut self, key: KeyCode, sample: Option<&Sample>) -> bool {
+        if !self.input.starts_with('/') {
+            return false;
+        }
+        let options = crate::commands::matches(&self.input, &self.skills);
+        let n = options.len();
+        match key {
+            KeyCode::Up | KeyCode::Down if n > 0 => {
+                self.selected = (self.selected + if key == KeyCode::Up { n - 1 } else { 1 }) % n;
+            }
+            KeyCode::Esc => {
+                self.input.clear();
+                self.selected = 0;
+            }
+            KeyCode::Tab | KeyCode::Enter => {
+                let Some(choice) = options.get(self.selected) else {
+                    return true;
+                };
+                self.selected = 0;
+                let name = choice.name;
+                if name == "/findskill" {
+                    self.input = "/findskill ".into();
+                } else if key == KeyCode::Tab {
+                    self.input = name.into();
+                } else if name == "/help" {
+                    self.input = "/".into();
+                } else if name == "/clear" {
+                    self.reset();
+                } else {
+                    self.input.clear();
+                    self.scroll = 0;
+                    let output = if let Some(path) = choice.path {
+                        format!("{}\n\n{}", choice.description, path)
+                    } else if name == "/model" {
+                        self.client
+                            .as_ref()
+                            .map_or_else(|| "AI is off".into(), TerminalAi::label)
+                    } else {
+                        crate::commands::report(name, sample)
+                    };
+                    self.local = Some((name.to_owned(), output));
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// Pisahkan karakter yang diketik dari pintasan monitor.
     pub fn key(&mut self, key: KeyEvent, sample: Option<&Sample>) {
+        if self.slash(key.code, sample) {
+            return;
+        }
+        if matches!(key.code, KeyCode::Backspace | KeyCode::Char(_)) {
+            self.selected = 0;
+        }
         match key.code {
+            KeyCode::Tab
+                if self.history.is_empty() && self.pending.is_none() && self.client.is_some() =>
+            {
+                if self.input.is_empty() {
+                    self.input = EXAMPLES[0].into();
+                } else if let Some(i) = EXAMPLES.iter().position(|q| *q == self.input) {
+                    self.input = EXAMPLES[(i + 1) % EXAMPLES.len()].into();
+                }
+            }
             KeyCode::PageUp => self.scroll = self.scroll.saturating_add(5),
             KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(5),
             KeyCode::End => self.scroll = 0,
@@ -50,21 +129,19 @@ impl Chat {
             }
             KeyCode::Enter if self.pending.is_none() && !self.input.trim().is_empty() => {
                 self.scroll = 0;
-                if self.input.trim() == "/clear" {
-                    self.reset();
-                    return;
-                }
+
                 let Some(client) = self.client.clone() else {
                     return;
                 };
                 let Some(s) = sample else {
-                    self.notice = "Tunggu sampai metrik tersedia.".into();
+                    self.notice = "Waiting for metrics. Try again shortly.".into();
                     return;
                 };
                 let sample = Sample {
                     at: s.at,
                     metrics: s.metrics.clone(),
                 };
+                self.local = None;
                 let question = std::mem::take(&mut self.input);
                 let prompt = question.clone();
                 let context = self.history[self.history.len().saturating_sub(3)..].to_vec();
@@ -97,7 +174,7 @@ impl Chat {
                 }
             }
             _ => {
-                self.notice = "AI gagal menjawab. Cek koneksi, model, dan API key.".into();
+                self.notice = "No response. Check your connection, model and API key.".into();
                 if self.input.is_empty() {
                     self.input = question;
                 }

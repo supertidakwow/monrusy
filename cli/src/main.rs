@@ -2,8 +2,12 @@
 
 /// Percakapan AI sesuai permintaan.
 mod chat;
+/// Perintah dan skill lokal terminal.
+mod commands;
 /// Tata letak dan warna dashboard.
 mod screen;
+/// Penemuan skill lokal.
+mod skills;
 /// Siklus pembaruan data dan input pengguna.
 mod tui;
 
@@ -16,17 +20,18 @@ use std::{
 };
 
 /// Panduan teks untuk terminal dan keluaran yang dialihkan.
-const HELP: &str = "MONRUSY  /  Monitor server
+const HELP: &str = "MONRUSY  /  Server monitor
 
-  monrusy tui [file.toml]    Dashboard interaktif · baca saja
-  monrusy tui --local [file] Pantau mesin ini tanpa konfigurasi
-  monrusy init [file.toml]   Buat konfigurasi dengan panduan
-  monrusy start [file.toml]  Jalankan monitoring dan bot
-  monrusy status [file.toml] Lihat sampel terakhir
-  monrusy doctor [file.toml] Periksa konfigurasi dan kredensial
-  monrusy version            Tampilkan versi
+  monrusy tui [file.toml]      Open the read-only dashboard
+  monrusy tui --local [file]   Monitor this machine directly
+  monrusy init [file.toml]     Create a configuration file
+  monrusy start [file.toml]    Start monitoring and the bot
+  monrusy status [file.toml]   Show the latest sample
+  monrusy doctor [file.toml]   Check configuration and credentials
+  monrusy version              Show the version
 
-Tanpa argumen, terminal interaktif membuka TUI. File default: monrusy.toml.";
+Run monrusy without arguments to open the dashboard in an interactive terminal.
+The default configuration file is monrusy.toml.";
 
 /// Buka TUI pada terminal interaktif atau teruskan perintah ke runtime.
 #[tokio::main]
@@ -51,7 +56,7 @@ async fn main() -> Result<()> {
         None | Some("tui") => {
             ensure!(
                 interactive,
-                "TUI memerlukan terminal interaktif. Gunakan monrusy status untuk output teks."
+                "The TUI needs an interactive terminal. Use monrusy status for plain text."
             );
             let local = args.get(1).is_some_and(|s| s == "--local");
             ensure!(
@@ -63,15 +68,12 @@ async fn main() -> Result<()> {
                 .map(String::as_str)
                 .unwrap_or("monrusy.toml");
             if local && args.len() == 3 {
-                ensure!(
-                    Path::new(path).is_file(),
-                    "File konfigurasi AI tidak ditemukan"
-                );
+                ensure!(Path::new(path).is_file(), "AI configuration file not found");
             }
             let source = match args.get(1).map(String::as_str) {
-                Some("--local") => ViewSource::Local("lokal".into()),
+                Some("--local") => ViewSource::Local("local".into()),
                 None if !Path::new("monrusy.toml").try_exists()? => {
-                    ViewSource::Local("lokal".into())
+                    ViewSource::Local("local".into())
                 }
                 path => monrusy_server::view_source(path.unwrap_or("monrusy.toml"))?,
             };
@@ -80,7 +82,7 @@ async fn main() -> Result<()> {
         Some("init" | "start" | "status" | "doctor" | "version" | "--version") => {
             monrusy_server::cli().await?
         }
-        Some(other) => anyhow::bail!("Perintah tidak dikenal: {other}\n\n{HELP}"),
+        Some(other) => anyhow::bail!("Unknown command: {other}\n\n{HELP}"),
     }
     Ok(())
 }

@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 /// Status tampilan yang dipertahankan antarframe.
 pub struct Ui {
+    /// Lebar monitor pilihan pengguna dalam kolom terminal.
+    pub divider: Option<u16>,
     /// Fokus keyboard berada di kolom pesan.
     pub chatting: bool,
     /// Tampilkan hanya panel yang sedang aktif.
@@ -28,6 +30,7 @@ impl Ui {
     /// Mulai di tab ringkasan dengan data kosong.
     pub fn new(mode: &'static str, selected: String, local: bool) -> Self {
         Self {
+            divider: None,
             chatting: false,
             solo: false,
             chat: Default::default(),
@@ -49,6 +52,27 @@ impl Ui {
             local,
         }
     }
+    /// Sisakan ruang untuk kolom metrik, pemisah dan masukan chat.
+    pub fn monitor_width(&self, width: u16) -> u16 {
+        if width < 76 || self.solo || self.help {
+            return width;
+        }
+        self.divider.unwrap_or(width / 2).clamp(44, width - 32)
+    }
+
+    /// Geser batas panel tanpa mengganti server atau mengubah draf.
+    fn resize(&mut self, width: u16, right: bool) {
+        let left = self.monitor_width(width);
+        if left < width {
+            let next = if right {
+                left + 4
+            } else {
+                left.saturating_sub(4)
+            };
+            self.divider = Some(next.clamp(44, width - 32));
+        }
+    }
+
     /// Terapkan pintasan dan kembalikan `true` saat pengguna meminta keluar.
     fn key(&mut self, k: KeyEvent) -> bool {
         use KeyCode::*;
@@ -69,7 +93,7 @@ impl Ui {
                 self.chatting = !self.chatting;
                 self.solo = true;
             }
-            Esc if self.chatting => {
+            Esc if self.chatting && !self.chat.input.starts_with('/') => {
                 self.chatting = false;
                 self.solo = false;
             }
@@ -77,6 +101,9 @@ impl Ui {
                 .chat
                 .key(k, self.data.samples.last().filter(|_| !self.error)),
             Char('/') => {
+                if self.chat.input.is_empty() {
+                    self.chat.input.push('/');
+                }
                 self.chatting = true;
                 self.solo = false;
             }
@@ -136,7 +163,7 @@ pub async fn run(source: ViewSource, path: &str) -> Result<()> {
 async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource, path: &str) -> Result<()> {
     let (mut ui, mut live) = match &source {
         ViewSource::Local(id) => (
-            Ui::new("LOKAL", id.clone(), true),
+            Ui::new("LOCAL", id.clone(), true),
             Some(monrusy_agent::collect(id.clone(), 1)),
         ),
         ViewSource::Archive(db) => (
@@ -152,20 +179,22 @@ async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource, path: &s
             None,
         ),
     };
-    ui.chat.notice = "AI nonaktif. Atur [ai] enabled = true di TOML.".into();
+    ui.chat.notice = "Set enabled = true under [ai] to enable chat.".into();
     if std::path::Path::new(path).exists() {
         match monrusy_server::TerminalAi::load(path) {
             Ok(Some(client)) => {
                 ui.chat.client = Some(client);
                 ui.chat.notice.clear();
             }
-            Err(_) => ui.chat.notice = "Cek konfigurasi AI dan variabel API key.".into(),
+            Err(_) => ui.chat.notice = "Check your AI settings and API key.".into(),
             Ok(None) => {}
         }
     }
     let mut refresh = Instant::now();
     let mut top: Option<tokio::task::JoinHandle<Vec<monrusy_agent::ProcessInfo>>> = None;
     let mut dirty = true;
+    let mut scanning = None;
+    let mut menu_open = false;
     loop {
         // Ambil daftar proses untuk ringkasan dan tab Proses.
         if ui.local && ui.page != 1 && (top.is_none() || Instant::now() >= refresh) {
@@ -197,11 +226,33 @@ async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource, path: &s
             dirty = true;
         }
         if dirty {
+            // Baca ulang saat menu dibuka tanpa menahan siklus metrik.
+            let opened = ui.chat.input.starts_with('/');
+            if opened && !menu_open && scanning.is_none() {
+                scanning = Some(tokio::task::spawn_blocking(crate::skills::discover));
+            }
+            menu_open = opened;
+            if scanning.as_ref().is_some_and(|t| t.is_finished()) {
+                let chosen = crate::commands::matches(&ui.chat.input, &ui.chat.skills)
+                    .get(ui.chat.selected)
+                    .map(|c| c.name.to_owned());
+                ui.chat.skills = scanning.take().unwrap().await?;
+                ui.chat.selected = crate::commands::matches(&ui.chat.input, &ui.chat.skills)
+                    .iter()
+                    .position(|c| Some(c.name) == chosen.as_deref())
+                    .unwrap_or(0);
+            }
             ui.chat.poll().await;
             term.draw(|frame| crate::screen::draw(frame, &ui))?;
-            dirty = false;
         }
-        if !event::poll(refresh.saturating_duration_since(Instant::now()))? {
+        let wait = refresh.saturating_duration_since(Instant::now());
+        let wait = if scanning.is_some() {
+            wait.min(Duration::from_millis(50))
+        } else {
+            wait
+        };
+        if !event::poll(wait)? {
+            dirty = scanning.is_some();
             continue;
         }
         dirty = true;
@@ -209,6 +260,7 @@ async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource, path: &s
         // Tempelan beberapa baris tetap menjadi draf sampai Enter ditekan.
         if let Event::Paste(s) = input {
             if ui.chatting {
+                ui.chat.selected = 0;
                 let remaining = 500_usize.saturating_sub(ui.chat.input.chars().count());
                 ui.chat.input.extend(
                     s.chars()
@@ -222,7 +274,14 @@ async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource, path: &s
             if k.kind == KeyEventKind::Release {
                 continue;
             }
-            if !ui.help
+            if k.modifiers.contains(KeyModifiers::CONTROL)
+                && matches!(k.code, KeyCode::Left | KeyCode::Right)
+            {
+                ui.resize(
+                    term.size()?.width.saturating_sub(4).min(176),
+                    k.code == KeyCode::Right,
+                );
+            } else if !ui.help
                 && !ui.chatting
                 && matches!(k.code, KeyCode::Left | KeyCode::Right)
                 && ui.data.hosts.len() > 1
@@ -299,7 +358,7 @@ mod tests {
         let mut ui = populated();
         let full = render(&ui, 80, 24);
 
-        assert!(full.contains("Puncak") && full.contains("Rata") && full.contains("TRAFIK"));
+        assert!(full.contains("PEAK") && full.contains("AVG") && full.contains("TRAFFIC"));
         assert!(
             full.contains(crate::screen::LOGO[0])
                 && full.contains("61.3%")
@@ -321,15 +380,15 @@ mod tests {
         ui.data.samples.last_mut().unwrap().metrics.disk = None;
         let initial = render(&ui, 80, 24);
         assert!(
-            initial.contains("Maks 100.0%")
-                && initial.contains("Rata 40.0%")
+            initial.contains("Max 100.0%")
+                && initial.contains("Avg 40.0%")
                 && initial.contains('—')
         );
         for count in [15, 60, 120] {
             ui.key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE));
             let view = render(&ui, 80, 24);
-            assert!(view.contains(&format!("{count} / {count} sampel")));
-            assert_eq!(view.contains("Maks 100.0%"), count == 120);
+            assert!(view.contains(&format!("{count} / {count} samples")));
+            assert_eq!(view.contains("Max 100.0%"), count == 120);
             assert_eq!(ui.data.samples.len(), 120);
         }
     }
@@ -338,8 +397,8 @@ mod tests {
     fn panel_focus_and_chat() {
         let mut ui = populated();
         let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
-        assert!(render(&ui, 80, 24).contains("Chat AI"));
-        ui.key(key(KeyCode::Char('/')));
+        assert!(render(&ui, 80, 24).contains("AI chat"));
+        ui.key(key(KeyCode::F(2)));
         for c in "q32w?".chars() {
             assert!(!ui.key(key(KeyCode::Char(c))));
         }
@@ -348,15 +407,87 @@ mod tests {
         ui.key(key(KeyCode::Enter));
         assert!(ui.chat.pending.is_none());
         ui.key(key(KeyCode::F(3)));
-        assert!(!render(&ui, 80, 24).contains("TRAFIK"));
+        assert!(!render(&ui, 80, 24).contains("TRAFFIC"));
         ui.key(key(KeyCode::F(4)));
-        assert!(!render(&ui, 80, 24).contains("Chat AI"));
+        assert!(!render(&ui, 80, 24).contains("AI chat"));
         ui.key(key(KeyCode::F(3)));
         assert!(render(&ui, 80, 24).contains("q32w?"));
         ui.key(key(KeyCode::F(2)));
-        assert!(render(&ui, 48, 18).contains("Chat AI"));
+        assert!(render(&ui, 48, 18).contains("AI chat"));
         ui.key(key(KeyCode::Esc));
-        assert!(render(&ui, 48, 18).contains("TRAFIK"));
+        assert!(render(&ui, 48, 18).contains("TRAFFIC"));
+    }
+
+    /// Batas panel tetap aman saat terminal menyempit dan draf tetap utuh.
+    #[test]
+    fn resize_keeps_context() {
+        let mut ui = populated();
+        ui.chatting = true;
+        ui.chat.input = "check disk".into();
+        ui.resize(100, true);
+        assert_eq!(ui.monitor_width(100), 54);
+        assert_eq!(ui.monitor_width(76), 44);
+        assert_eq!(ui.monitor_width(72), 72);
+        for _ in 0..10 {
+            ui.resize(100, true);
+        }
+        assert_eq!(ui.monitor_width(100), 68);
+        assert!(render(&ui, 104, 24).contains("check disk"));
+        for _ in 0..10 {
+            ui.resize(100, false);
+        }
+        assert_eq!(ui.monitor_width(100), 44);
+        assert_eq!(ui.data.selected, "vps-01");
+        assert!(ui.chat.pending.is_none());
+    }
+
+    /// Temukan skill lewat deskripsi dan buka detail tanpa provider.
+    #[test]
+    fn slash_search_and_run() {
+        let mut ui = populated();
+        ui.chat.skills.push(crate::skills::Skill {
+            name: "/check-memory".into(),
+            description: "Check memory".into(),
+            path: "demo/SKILL.md".into(),
+        });
+        let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        ui.key(key(KeyCode::Char('/')));
+        assert!(render(&ui, 96, 28).contains("/check-memory"));
+        ui.key(key(KeyCode::Tab));
+        assert_eq!(ui.chat.input, "/findskill ");
+        for c in "MeMoRy".chars() {
+            ui.key(key(KeyCode::Char(c)));
+        }
+        let filtered = render(&ui, 80, 24);
+        assert!(filtered.contains("/check-memory") && !filtered.contains("/cpu"));
+        ui.key(key(KeyCode::Enter));
+        assert!(render(&ui, 80, 24).contains("demo/SKILL.md"));
+        assert!(ui.chat.history.is_empty() && ui.chat.pending.is_none());
+    }
+
+    /// Gulir menu pendek, tutup dengan Esc, lalu tahan perintah tak dikenal.
+    #[test]
+    fn slash_navigation() {
+        let mut ui = populated();
+        ui.chatting = true;
+        let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        ui.key(key(KeyCode::Char('/')));
+        ui.key(key(KeyCode::Up));
+        assert!(render(&ui, 48, 18).contains("/clear"));
+        ui.key(key(KeyCode::Down));
+        ui.key(key(KeyCode::Esc));
+        assert!(ui.chatting && ui.chat.input.is_empty());
+        ui.chat.input = "/xyz".into();
+        ui.key(key(KeyCode::Enter));
+        assert!(render(&ui, 80, 24).contains("No matches"));
+        assert!(ui.chat.pending.is_none());
+        ui.chat.input = "/disk".into();
+        ui.data.samples.last_mut().unwrap().metrics.disk = None;
+        ui.key(key(KeyCode::Enter));
+        assert!(render(&ui, 96, 28).contains("Disk data unavailable"));
+        ui.chat.input = "/clear".into();
+        ui.key(key(KeyCode::Enter));
+        assert!(ui.chat.local.is_none());
     }
 
     /// Uji perpindahan tab, gulir, bantuan, dan galat SQLite.
@@ -365,14 +496,14 @@ mod tests {
         let mut ui = populated();
         let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
         assert!(!ui.key(key(KeyCode::Tab)));
-        assert!(render(&ui, 80, 24).contains("USIA"));
+        assert!(render(&ui, 80, 24).contains("AGE"));
         ui.key(key(KeyCode::Down));
         assert_eq!(ui.offset, 1);
         ui.key(key(KeyCode::Char('3')));
         assert_eq!(ui.offset, 0);
-        assert!(render(&ui, 80, 24).contains("Tidak ada insiden"));
+        assert!(render(&ui, 80, 24).contains("No incidents"));
         ui.key(key(KeyCode::Char('?')));
-        assert!(render(&ui, 80, 24).contains("PINTASAN"));
+        assert!(render(&ui, 80, 24).contains("SHORTCUTS"));
         assert!(!ui.key(key(KeyCode::Esc)));
         ui.error = true;
         assert!(render(&ui, 80, 24).contains("SQLite"));

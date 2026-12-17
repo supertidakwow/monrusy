@@ -9,24 +9,25 @@ use ratatui::{
 };
 
 const INK: Color = Color::Reset;
-const EDGE: Color = Color::Indexed(244);
-const GOLD: Color = Color::Indexed(222);
-const PEACH: Color = Color::Indexed(208);
+const EDGE: Color = Color::Indexed(245);
+const GOLD: Color = Color::Indexed(221);
+const PEACH: Color = Color::Indexed(215);
+const CYAN: Color = Color::Indexed(80);
 const SAGE: Color = Color::Indexed(114);
 const PINK: Color = Color::Indexed(203);
 
 /// Ringkas durasi ke satuan yang sesuai dan abaikan selisih waktu negatif.
-fn age(s: i64) -> String {
+pub(crate) fn age(s: i64) -> String {
     match s.max(0) {
-        s @ 0..60 => format!("{s} dtk"),
-        s @ 60..3600 => format!("{} mnt", s / 60),
-        s @ 3600..86400 => format!("{}j {}m", s / 3600, s % 3600 / 60),
-        s => format!("{} hari {}j", s / 86400, s % 86400 / 3600),
+        s @ 0..60 => format!("{s}s"),
+        s @ 60..3600 => format!("{}m", s / 60),
+        s @ 3600..86400 => format!("{}h {}m", s / 3600, s % 3600 / 60),
+        s => format!("{}d {}h", s / 86400, s % 86400 / 3600),
     }
 }
 
 /// Ubah byte per detik ke satuan biner yang mudah dibaca.
-fn rate(v: u64) -> String {
+pub(crate) fn rate(v: u64) -> String {
     let mut value = v as f64;
     for unit in ["B", "KiB", "MiB", "GiB"] {
         if value < 1024. || unit == "GiB" {
@@ -87,13 +88,13 @@ fn header(f: &mut Frame, r: Rect, ui: &Ui) {
         r
     };
     let (state, color) = if ui.error {
-        ("SQLite gagal", PINK)
+        ("SQLite error", PINK)
     } else if d.samples.is_empty() {
-        ("Menunggu", GOLD)
+        ("Waiting", GOLD)
     } else if d.online {
         ("Online", SAGE)
     } else {
-        ("Data lama", PINK)
+        ("Stale data", PINK)
     };
     let pos = d.hosts.iter().position(|s| s == &d.selected).unwrap_or(0) + 1;
     let index = if d.hosts.len() > 1 {
@@ -101,48 +102,32 @@ fn header(f: &mut Frame, r: Rect, ui: &Ui) {
     } else {
         String::new()
     };
-    row(
-        f,
-        info,
-        0,
-        vec![
-            accent(
-                if wide {
-                    concat!("v", env!("CARGO_PKG_VERSION"))
-                } else {
-                    "MONRUSY"
-                },
-                PEACH,
-            ),
-            Span::raw(format!("  /  {}{index}", ui.mode)),
-        ],
-    );
-    row(
-        f,
-        info,
-        1,
-        vec![
-            accent(format!("● {state}  "), color),
-            accent(&d.selected, INK),
-        ],
-    );
+    let name = if d.selected.is_empty() {
+        "Server"
+    } else {
+        &d.selected
+    };
+    let title = if wide {
+        ui.mode.to_owned()
+    } else {
+        format!("MONRUSY  /  {}", ui.mode)
+    };
+    row(f, info, 0, vec![accent(title, GOLD), Span::raw(index)]);
+    right(f, info, 0, format!("● {state}"), color);
+    row(f, info, 1, vec![accent(name, INK)]);
     if let Some(s) = d.samples.last() {
-        line(
-            f,
-            info,
-            2,
-            format!(
-                "{} · aktif {} · {}",
-                s.metrics.os,
-                age(s.metrics.uptime as i64),
-                if now() - s.at <= 1 {
-                    "baru saja".to_owned()
-                } else {
-                    format!("{} lalu", age(now() - s.at))
-                }
-            ),
-            INK,
-        );
+        let elapsed = now() - s.at;
+        let age_label = if elapsed <= 1 {
+            "just now".to_string()
+        } else {
+            format!("{} ago", age(elapsed))
+        };
+        let os = format!("{} · up {}", s.metrics.os, age(s.metrics.uptime as i64));
+        let space = info
+            .width
+            .saturating_sub(Line::raw(&age_label).width() as u16 + 1);
+        line(f, Rect::new(info.x, info.y, space, 3), 2, os, INK);
+        right(f, info, 2, age_label, EDGE);
     }
 }
 
@@ -150,8 +135,8 @@ fn header(f: &mut Frame, r: Rect, ui: &Ui) {
 pub fn draw(f: &mut Frame, ui: &Ui) {
     let a = f.area();
     if a.width < 48 || a.height < 18 {
-        line(f, a, 0, "MONRUSY  /  minimal 48 × 18", GOLD);
-        line(f, a, 1, "Perbesar terminal · q keluar", INK);
+        line(f, a, 0, "MONRUSY  /  requires 48 × 18", GOLD);
+        line(f, a, 1, "Resize the terminal · q quit", INK);
         return;
     }
     let w = (a.width - 4).min(176);
@@ -159,25 +144,44 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
     let r = Rect::new((a.width - w) / 2, (a.height - h) / 2, w, h);
     header(f, r, ui);
     let split = w >= 76 && !ui.solo && !ui.help;
-    let left = if split { (w * 45 / 100).max(44) } else { w };
+    let left = ui.monitor_width(w);
     let mut commands = vec![];
     for (key, text) in [
-        ("F2", if w < 76 { "panel" } else { "fokus" }),
-        ("F3", if ui.solo { "bagi" } else { "perbesar" }),
-        ("F4", "sembunyikan"),
+        ("F2", if w < 76 { "panel" } else { "focus" }),
+        ("F3", if ui.solo { "split" } else { "expand" }),
+        ("F4", "hide"),
+        ("Ctrl+←→", "resize"),
         (
             if ui.chatting { "Esc" } else { "/" },
-            if ui.chatting { "monitor" } else { "chat" },
+            if ui.chatting && ui.chat.input.starts_with('/') {
+                "close menu"
+            } else if ui.chatting {
+                "monitor"
+            } else {
+                "menu"
+            },
         ),
     ] {
+        if key == "Ctrl+←→" && (!split || w <= 76) {
+            continue;
+        }
         if w < 76 && (key == "F3" || key == "F4") {
             continue;
         }
-        commands.push(accent(key, PEACH));
-        commands.push(Span::raw(format!(" {text}   ")));
+        commands.push(accent(format!("[{key}]"), PEACH));
+        commands.push(Span::raw(format!(" {text}  ")));
     }
     let toolbar = if h >= 25 { 4 } else { 3 };
     row(f, r, toolbar, commands);
+    if w >= 87 {
+        right(
+            f,
+            r,
+            toolbar,
+            format!("v{}", env!("CARGO_PKG_VERSION")),
+            EDGE,
+        );
+    }
     let pane = Rect::new(r.x, r.y + toolbar + 2, w, h - toolbar - 2);
     if split {
         for y in 0..pane.height {
@@ -199,100 +203,199 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
     }
 }
 
+/// Tampilkan hasil yang sesuai dan jaga pilihan tetap terlihat di panel pendek.
+fn completions(f: &mut Frame, r: Rect, chat: &crate::chat::Chat) {
+    let options = crate::commands::matches(&chat.input, &chat.skills);
+    let title = if chat.input.to_lowercase().starts_with("/findskill ") {
+        "Installed skills".to_owned()
+    } else if chat.skills.len() == 1 {
+        "Commands · 1 skill".into()
+    } else {
+        format!("Commands · {} skills", chat.skills.len())
+    };
+    row(f, r, 0, vec![accent(title, GOLD)]);
+    let count = options.len();
+    if count == 0 {
+        if chat.skills.is_empty() && chat.input.starts_with("/findskill ") {
+            line(f, r, 2, "No installed skills found.", INK);
+            line(f, r, 4, "Check .agents/skills", GOLD);
+        } else {
+            line(f, r, 2, "No matches.", INK);
+        }
+        line(f, r, 3, "Esc to go back", EDGE);
+        return;
+    }
+    right(f, r, 0, format!("{}/{}", chat.selected + 1, count), EDGE);
+    let visible = r.height as usize - 2;
+    let start = (chat.selected + 1).saturating_sub(visible);
+    for (i, c) in options.iter().enumerate().skip(start).take(visible) {
+        let active = i == chat.selected;
+        row(
+            f,
+            r,
+            (i - start + 1) as u16,
+            vec![
+                accent(
+                    if active {
+                        "› "
+                    } else if c.path.is_some() {
+                        "✦ "
+                    } else {
+                        "  "
+                    },
+                    CYAN,
+                ),
+                accent(
+                    format!("{:<10} ", c.name),
+                    if active {
+                        CYAN
+                    } else if c.path.is_some() {
+                        SAGE
+                    } else {
+                        PEACH
+                    },
+                ),
+                Span::raw(c.description),
+            ],
+        );
+    }
+    line(f, r, r.height - 1, "↑↓ move  Tab fill  Esc close", EDGE);
+}
+
 /// Susun percakapan dari bawah agar jawaban terbaru langsung terbaca.
 fn conversation(f: &mut Frame, r: Rect, ui: &Ui) {
     let chat = &ui.chat;
-    let color = if ui.chatting { PEACH } else { GOLD };
-    row(f, r, 0, vec![accent("✦ Chat AI", color)]);
+    let color = if ui.chatting { CYAN } else { INK };
+    row(f, r, 0, vec![accent("✦ AI chat", color)]);
     right(
         f,
         r,
         0,
         if chat.pending.is_some() {
-            "Menjawab…"
+            "Thinking…"
         } else if chat.client.is_some() {
-            "Siap"
+            "Ready"
         } else {
-            "Nonaktif"
+            "Off"
         }
         .into(),
         if chat.client.is_some() { SAGE } else { GOLD },
     );
-    line(
-        f,
-        r,
-        1,
-        "─".repeat(r.width as usize),
-        if ui.chatting { color } else { EDGE },
-    );
-    let area = Rect::new(r.x, r.y + 2, r.width, r.height - 5);
-    let mut lines = vec![];
-    if let Some(client) = &chat.client {
-        lines.push(Line::from(accent(client.label(), GOLD)));
+    line(f, r, 1, "─".repeat(r.width as usize), EDGE);
+    if ui.chatting {
+        line(f, r, 1, "━━━━━━━━━", CYAN);
     }
-    if chat.history.is_empty() && chat.pending.is_none() {
-        lines.push(Line::from(accent("Tanya tentang server ini", INK)));
-        lines.push(Line::raw(
-            "Pesan dan metrik terbaru dikirim saat kamu menekan Enter.",
-        ));
-        lines.push(Line::raw(""));
-        lines.push(Line::from(vec![
-            accent("› ", PEACH),
-            Span::raw("Apa yang perlu dicek dulu?"),
-        ]));
-        if area.height >= 11 {
-            lines.push(Line::from(vec![
-                accent("› ", PEACH),
-                Span::raw("Apakah RAM hampir penuh?"),
-            ]));
+    let area = Rect::new(r.x, r.y + 2, r.width, r.height - 6);
+    let empty = chat.history.is_empty() && chat.pending.is_none() && chat.local.is_none();
+    let menu = chat.input.starts_with('/');
+    if menu {
+        completions(f, area, chat);
+    } else {
+        let mut lines = vec![];
+
+        if empty {
+            if area.height >= 12 || (area.height >= 10 && chat.client.is_none()) {
+                for (i, art) in ["   ▄█▄   ", " ▟▀▀▀▀▀▙ ", " █ ▀ ▀ █ ", " ▀▀█▀█▀▀ "]
+                    .iter()
+                    .enumerate()
+                {
+                    lines.push(
+                        Line::from(accent(*art, Color::Indexed([221, 215, 209, 203][i])))
+                            .centered(),
+                    );
+                }
+                lines.push(Line::raw(""));
+            }
+            lines.push(Line::from(accent("Ask Monrusy", INK)).centered());
+            if let Some(client) = &chat.client {
+                lines.push(
+                    Line::from(Span::styled(client.label(), Style::new().fg(CYAN))).centered(),
+                );
+                lines.push(Line::raw(""));
+                for q in crate::chat::EXAMPLES {
+                    let color = if chat.input == q { CYAN } else { PEACH };
+                    lines.push(
+                        Line::from(vec![accent("› ", color), Span::raw(format!("{q:<25}"))])
+                            .centered(),
+                    );
+                }
+                if area.height >= 14 && area.width >= 40 {
+                    lines.push(Line::raw(""));
+                    lines.push(Line::raw("Enter sends your message and metrics.").centered());
+                }
+            } else {
+                lines.push(Line::raw(""));
+            }
         }
-        lines.push(Line::raw(""));
+        for (question, answer) in &chat.history {
+            lines.push(Line::from(accent("You", GOLD)));
+            lines.push(Line::raw(question.as_str()));
+            lines.push(Line::from(accent("Monrusy", SAGE)));
+            lines.extend(answer.lines().map(Line::raw));
+            lines.push(Line::raw(""));
+        }
+        if let Some((question, _)) = &chat.pending {
+            lines.push(Line::from(accent("You", GOLD)));
+            lines.push(Line::raw(question.as_str()));
+        }
+        if let Some((name, output)) = &chat.local {
+            lines.push(Line::from(accent(name.as_str(), CYAN)));
+            lines.extend(output.lines().map(Line::raw));
+        } else if !chat.notice.is_empty() {
+            lines.push(Line::from(Span::styled(&chat.notice, Style::new().fg(GOLD))).centered());
+        }
+        let text = Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: true });
+        let height = text.line_count(area.width).min(u16::MAX as usize) as u16;
+        let offset = height
+            .saturating_sub(area.height)
+            .saturating_sub(chat.scroll);
+        let pad = if empty {
+            area.height.saturating_sub(height) / 2
+        } else {
+            0
+        };
+        f.render_widget(
+            text.scroll((offset, 0)),
+            Rect::new(area.x, area.y + pad, area.width, area.height - pad),
+        );
     }
-    for (question, answer) in &chat.history {
-        lines.push(Line::from(accent("Kamu", GOLD)));
-        lines.push(Line::raw(question.as_str()));
-        lines.push(Line::from(accent("Monrusy", SAGE)));
-        lines.extend(answer.lines().map(Line::raw));
-        lines.push(Line::raw(""));
-    }
-    if let Some((question, _)) = &chat.pending {
-        lines.push(Line::from(accent("Kamu", GOLD)));
-        lines.push(Line::raw(question.as_str()));
-    }
-    if !chat.notice.is_empty() {
-        lines.push(Line::from(Span::styled(
-            &chat.notice,
-            Style::new().fg(GOLD),
-        )));
-    }
-    let text = Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: true });
-    let offset = text
-        .line_count(area.width)
-        .saturating_sub(area.height as usize);
-    f.render_widget(
-        text.scroll(((offset as u16).saturating_sub(chat.scroll), 0)),
-        area,
+    let border = if ui.chatting { CYAN } else { EDGE };
+    line(
+        f,
+        r,
+        r.height - 4,
+        format!("╭{}╮", "─".repeat(r.width as usize - 2)),
+        border,
     );
     line(
         f,
         r,
-        r.height - 3,
-        "─".repeat(r.width as usize),
-        if ui.chatting { color } else { EDGE },
+        r.height - 2,
+        format!("╰{}╯", "─".repeat(r.width as usize - 2)),
+        border,
     );
+    line(f, r, r.height - 3, "│", border);
+    right(f, r, r.height - 3, "│".into(), border);
     let draft = Line::raw(chat.input.as_str());
-    let skip = draft.width().saturating_sub(r.width as usize - 4);
-    let prompt = if chat.input.is_empty() {
+    let skip = draft.width().saturating_sub(r.width as usize - 7);
+    let prompt = if chat.client.is_none() && chat.input.is_empty() {
+        "Type / for commands"
+    } else if chat.input.is_empty() {
         if ui.chatting {
-            "Ketik pertanyaan…"
+            "Ask a question or type /"
         } else {
-            "Tekan / untuk menulis"
+            "F2 chat · / commands"
         }
     } else {
         chat.input.as_str()
     };
-    row(f, r, r.height - 2, vec![accent("❯ ", PEACH)]);
-    let input = Rect::new(r.x + 2, r.bottom() - 2, r.width - 2, 1);
+    row(
+        f,
+        r,
+        r.height - 3,
+        vec![accent("│ ", border), accent("❯ ", PEACH)],
+    );
+    let input = Rect::new(r.x + 4, r.bottom() - 3, r.width - 6, 1);
     f.render_widget(
         Paragraph::new(prompt)
             .fg(if chat.input.is_empty() { EDGE } else { INK })
@@ -302,17 +405,28 @@ fn conversation(f: &mut Frame, r: Rect, ui: &Ui) {
     if ui.chatting {
         f.set_cursor_position((input.x + (draft.width() - skip) as u16, input.y));
     }
-    line(
+    if menu {
+        line(f, r, r.height - 1, "Enter select · offline", CYAN);
+        return;
+    }
+    if chat.client.is_none() {
+        line(f, r, r.height - 1, "/ local commands", GOLD);
+        return;
+    }
+    let hint = if empty {
+        "Tab prompts"
+    } else {
+        "PgUp/Dn scroll"
+    };
+    row(
         f,
         r,
         r.height - 1,
-        if r.width >= 40 {
-            "Enter kirim   PgUp/Dn gulir   /clear"
-        } else {
-            "Enter kirim   PgUp/Dn gulir"
-        },
-        GOLD,
+        vec![accent("Enter", PEACH), Span::raw(format!(" send   {hint}"))],
     );
+    if r.width >= 38 {
+        right(f, r, r.height - 1, "/ menu".into(), GOLD);
+    }
 }
 
 /// Pertahankan tab monitor saat panel diperbesar atau disembunyikan.
@@ -320,21 +434,26 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
     let w = r.width;
     let h = r.height;
     let mut nav = vec![];
+    let mut underline = (0, 0);
+    let mut x = 0;
     for (i, label) in [
-        "Ringkas",
-        "Riwayat",
-        if ui.local { "Proses" } else { "Insiden" },
+        "Overview",
+        "History",
+        if ui.local { "Processes" } else { "Incidents" },
     ]
     .iter()
     .enumerate()
     {
         let text = format!("{} {label}", i + 1);
+        let width = text.len() as u16;
         if i == ui.page {
-            nav.push(accent(text, PEACH).underlined());
+            underline = (x, width);
+            nav.push(accent(text, if ui.chatting { INK } else { PEACH }));
         } else {
             nav.push(Span::raw(text));
         }
-        nav.push(Span::raw("   "));
+        nav.push(Span::raw("  "));
+        x += width + 2;
     }
     row(f, r, 0, nav);
     if w < 60 && ui.page == 0 {
@@ -348,13 +467,13 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
     } else if w >= 60 {
         let caption = match ui.page {
             0 => format!(
-                "{} / {} sampel",
+                "{} / {} samples",
                 ui.data.samples.len().min(ui.window),
                 ui.window
             ),
-            1 => format!("{} sampel", ui.data.samples.len()),
-            _ if ui.local => "Urut CPU ↓".into(),
-            _ => format!("{} aktif", ui.data.active),
+            1 => format!("{} samples", ui.data.samples.len()),
+            _ if ui.local => "CPU ↓".into(),
+            _ => format!("{} active", ui.data.active),
         };
         right(
             f,
@@ -371,19 +490,24 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
     for y in [1, h - 2] {
         line(f, r, y, "─".repeat(w as usize), EDGE);
     }
+    if !ui.chatting {
+        let (offset, width) = underline;
+        let tab = Rect::new(r.x + offset, r.y, width, 2);
+        line(f, tab, 1, "━".repeat(width as usize), PEACH);
+    }
     let start = if h >= 16 { 3 } else { 2 };
     let body = Rect::new(r.x, r.y + start, w, h - start - 2);
     if ui.help {
         for (i, s) in [
-            "PINTASAN",
-            "1  2  3     Buka tab",
-            "F2 fokus · F3 perbesar · F4 sembunyikan",
-            "w           Ringkasan 15, 60, 120 sampel",
-            "← →         Pilih server gateway",
-            "↑ ↓         Gulir daftar",
-            "/ chat · Esc monitor · /clear hapus chat",
-            "Esc         Tutup bantuan",
-            "q           Keluar",
+            "SHORTCUTS",
+            "1  2  3     Switch tabs",
+            "F2 focus · F3 expand · F4 hide",
+            "w           Show 15, 60 or 120 samples",
+            "← →         Select a gateway host",
+            "↑ ↓ scroll · Ctrl+← → resize panel",
+            "/ menu · Esc monitor · /clear reset chat",
+            "Esc         Close help",
+            "q           Quit",
         ]
         .iter()
         .enumerate()
@@ -391,9 +515,9 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
             line(f, body, i as u16, *s, if i == 0 { GOLD } else { INK });
         }
     } else if ui.error {
-        line(f, body, 1, "SQLite belum bisa dibaca. Mencoba lagi…", PINK);
-        line(f, body, 3, "Periksa jalur database dan izin baca.", INK);
-        line(f, body, 4, "Coba monrusy tui --local", INK);
+        line(f, body, 1, "Can't read SQLite. Retrying…", PINK);
+        line(f, body, 3, "Check the database path and permissions.", INK);
+        line(f, body, 4, "Try monrusy tui --local", INK);
     } else {
         match ui.page {
             0 => summary(f, body, ui),
@@ -408,21 +532,21 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
         keys.push(Span::raw(format!(" {s}  ")));
     };
     if ui.help {
-        hint("Esc", "kembali");
+        hint("Esc", "back");
     } else {
         if w >= 62 {
-            hint("Tab", "pindah");
+            hint("Tab", "switch");
         }
         if ui.page == 0 {
-            hint("w", "rentang");
+            hint("w", "range");
         } else if ui.page == 1 || !ui.local {
-            hint("↑↓", "gulir");
+            hint("↑↓", "scroll");
         }
         if ui.data.hosts.len() > 1 {
             hint("←→", "server");
         }
-        hint("?", "bantuan");
-        hint("q", "keluar");
+        hint("?", "help");
+        hint("q", "quit");
     }
     row(f, r, h - 1, keys);
 }
@@ -459,7 +583,7 @@ fn plot(f: &mut Frame, r: Rect, values: &[Option<f64>], max: f64, color: Color) 
 }
 
 /// Gunakan tanda pisah saat agen tidak mengirim persentase.
-fn percent(value: Option<f64>) -> String {
+pub(crate) fn percent(value: Option<f64>) -> String {
     value.map_or_else(|| "—".into(), |v| format!("{v:.1}%"))
 }
 
@@ -468,7 +592,7 @@ fn summary(f: &mut Frame, r: Rect, ui: &Ui) {
     let all = &ui.data.samples;
     let samples = &all[all.len().saturating_sub(ui.window)..];
     let Some(last) = samples.last() else {
-        line(f, r, 1, "Menunggu sampel pertama…", INK);
+        line(f, r, 1, "Waiting for the first sample…", INK);
         if !ui.local {
             incident_preview(f, r, 4, ui);
         }
@@ -476,13 +600,7 @@ fn summary(f: &mut Frame, r: Rect, ui: &Ui) {
     };
     let wide = r.width >= 75 && r.height >= 10;
     let graph = if r.height >= 18 { 4 } else { 2 };
-    let network_y = if wide {
-        graph + 3
-    } else if r.height >= 13 {
-        7
-    } else {
-        4
-    };
+    let network_y = if wide { graph + 3 } else { 5 };
     for (i, (name, color)) in [("CPU", PEACH), ("RAM", GOLD), ("DISK", Color::Indexed(115))]
         .into_iter()
         .enumerate()
@@ -521,7 +639,7 @@ fn summary(f: &mut Frame, r: Rect, ui: &Ui) {
                         ],
                     );
                 } else {
-                    line(f, col, graph / 2 + 1, "Belum ada data", EDGE);
+                    line(f, col, graph / 2 + 1, "No data yet", EDGE);
                 }
             } else {
                 plot(
@@ -532,36 +650,39 @@ fn summary(f: &mut Frame, r: Rect, ui: &Ui) {
                     color,
                 );
             }
-            line(f, col, graph + 1, format!("Rata {avg}"), INK);
-            right(f, col, graph + 1, format!("Maks {peak}"), INK);
+            line(f, col, graph + 1, format!("Avg {avg}"), INK);
+            right(f, col, graph + 1, format!("Max {peak}"), INK);
         } else {
+            let gauge = r.width - 32;
+            if i == 0 {
+                line(f, r, 0, "USAGE", EDGE);
+                right(
+                    f,
+                    r,
+                    0,
+                    format!("{:>7}{:>11}{:>9}", "NOW", "AVG", "PEAK"),
+                    EDGE,
+                );
+            }
+            let y = i as u16 + 1;
+            let filled = vals
+                .last()
+                .copied()
+                .flatten()
+                .map(|v| (v.clamp(0., 100.) * f64::from(gauge) / 100.).round() as usize);
+            let n = filled.unwrap_or(0);
             row(
                 f,
                 r,
-                if network_y == 7 {
-                    i as u16 * 2
-                } else {
-                    i as u16
-                },
+                y,
                 vec![
                     accent(format!("{name:<5}"), color),
-                    Span::raw(format!("{current:>6}   Rata {avg:>6}   Maks {peak:>6}")),
+                    Span::styled("▰".repeat(n), Style::new().fg(color)),
+                    Span::styled("▱".repeat(gauge as usize - n), Style::new().fg(EDGE)),
+                    accent(format!("{current:>7}"), color),
+                    Span::raw(format!("{avg:>11}{peak:>9}")),
                 ],
             );
-            if network_y == 7
-                && let Some(value) = vals.last().copied().flatten()
-            {
-                let n = (value.clamp(0., 100.) * f64::from(r.width) / 100.).round() as usize;
-                row(
-                    f,
-                    r,
-                    i as u16 * 2 + 1,
-                    vec![
-                        Span::styled("━".repeat(n), Style::new().fg(color)),
-                        Span::styled("┄".repeat(r.width as usize - n), Style::new().fg(EDGE)),
-                    ],
-                );
-            }
         }
     }
     let traffic: Vec<_> = samples
@@ -574,7 +695,7 @@ fn summary(f: &mut Frame, r: Rect, ui: &Ui) {
         r,
         network_y,
         vec![
-            accent("TRAFIK  ", PEACH),
+            accent("TRAFFIC  ", CYAN),
             Span::raw(rate(last.metrics.bytes_sec)),
         ],
     );
@@ -583,17 +704,11 @@ fn summary(f: &mut Frame, r: Rect, ui: &Ui) {
             f,
             r,
             network_y,
-            format!("Rata {}   Puncak {}", rate(avg as u64), rate(peak as u64)),
+            format!("Avg {}   Peak {}", rate(avg as u64), rate(peak as u64)),
             INK,
         );
     } else {
-        right(
-            f,
-            r,
-            network_y,
-            format!("Puncak {}", rate(peak as u64)),
-            INK,
-        );
+        right(f, r, network_y, format!("Peak {}", rate(peak as u64)), INK);
     }
     let height = (r.height.saturating_sub(network_y + 4) / 2).clamp(1, 6);
     plot(
@@ -601,9 +716,9 @@ fn summary(f: &mut Frame, r: Rect, ui: &Ui) {
         Rect::new(r.x, r.y + network_y + 1, r.width, height),
         &traffic,
         peak,
-        PEACH,
+        CYAN,
     );
-    let y = network_y + height + 2;
+    let y = (network_y + height + 2).min(r.height - 2);
     if ui.local {
         let area = Rect::new(r.x, r.y + y, r.width, r.height - y);
         processes(f, area, ui);
@@ -620,12 +735,12 @@ fn incident_preview(f: &mut Frame, r: Rect, y: u16, ui: &Ui) {
         r,
         y,
         vec![
-            accent("INSIDEN   ", GOLD),
+            accent("INCIDENTS   ", GOLD),
             accent(
                 if n > 0 {
-                    format!("{n} aktif")
+                    format!("{n} active")
                 } else {
-                    "Tidak ada insiden aktif".into()
+                    "No active incidents".into()
                 },
                 if n > 0 { PINK } else { SAGE },
             ),
@@ -639,18 +754,18 @@ fn incident_preview(f: &mut Frame, r: Rect, y: u16, ui: &Ui) {
         .enumerate()
     {
         let (state, at, color) = if let Some(t) = v.closed {
-            ("Pulih", t, INK)
+            ("Resolved", t, INK)
         } else {
-            ("Aktif", v.opened, PINK)
+            ("Active", v.opened, PINK)
         };
         row(
             f,
             r,
             y + 1 + i as u16,
             vec![
-                accent(format!("{state:<8}"), color),
+                accent(format!("{state:<10}"), color),
                 Span::raw(format!(
-                    "#{:<6} {:<12} {} lalu",
+                    "#{:<6} {:<12} {} ago",
                     v.id,
                     v.kind,
                     age(now() - at)
@@ -668,13 +783,13 @@ fn history(f: &mut Frame, r: Rect, ui: &Ui) {
         r,
         0,
         format!(
-            "{:<9}{gap}{:>6}{gap}{:>6}{gap}{:>6}{gap}TRAFIK",
-            "USIA", "CPU", "RAM", "DISK"
+            "{:<9}{gap}{:>6}{gap}{:>6}{gap}{:>6}{gap}TRAFFIC",
+            "AGE", "CPU", "RAM", "DISK"
         ),
         GOLD,
     );
     if ui.data.samples.is_empty() {
-        line(f, r, 2, "Menunggu sampel pertama…", INK);
+        line(f, r, 2, "Waiting for the first sample…", INK);
     }
     for (i, s) in ui
         .data
@@ -714,14 +829,14 @@ fn incidents(f: &mut Frame, r: Rect, ui: &Ui) {
         r,
         0,
         if wide {
-            "INSIDEN     STATUS     JENIS       DIBUKA            DURASI"
+            "INCIDENT    STATUS     TYPE        OPENED            DURATION"
         } else {
-            "ID      STATUS  JENIS      DIBUKA"
+            "ID      STATUS    TYPE       OPENED"
         },
         GOLD,
     );
     if ui.data.incidents.is_empty() {
-        line(f, r, 2, "Tidak ada insiden tercatat.", SAGE);
+        line(f, r, 2, "No incidents recorded.", SAGE);
     }
     for (i, v) in ui
         .data
@@ -732,9 +847,9 @@ fn incidents(f: &mut Frame, r: Rect, ui: &Ui) {
         .enumerate()
     {
         let (state, c) = if v.closed.is_some() {
-            ("Pulih", INK)
+            ("Resolved", INK)
         } else {
-            ("Aktif", PINK)
+            ("Active", PINK)
         };
         line(
             f,
@@ -746,12 +861,12 @@ fn incidents(f: &mut Frame, r: Rect, ui: &Ui) {
                     v.id,
                     state,
                     v.kind,
-                    format!("{} lalu", age(now() - v.opened)),
+                    format!("{} ago", age(now() - v.opened)),
                     age(v.closed.unwrap_or_else(now) - v.opened)
                 )
             } else {
                 format!(
-                    "#{:<6} {:<7} {:<10} {} lalu",
+                    "#{:<6} {:<9} {:<10} {} ago",
                     v.id,
                     state,
                     v.kind,
@@ -771,13 +886,13 @@ fn processes(f: &mut Frame, r: Rect, ui: &Ui) {
         r,
         0,
         format!(
-            "{:>7}{gap}{:>6}{gap}{:>9}{gap}PROSES",
+            "{:>7}{gap}{:>6}{gap}{:>9}{gap}PROCESS",
             "PID", "CPU ↓", "RAM"
         ),
         GOLD,
     );
     if ui.processes.is_empty() {
-        line(f, r, 1, "Membaca proses…", INK)
+        line(f, r, 1, "Loading processes…", INK)
     }
     for (i, p) in ui
         .processes

@@ -72,7 +72,7 @@ impl Config {
             Provider::OpenAI => "https://api.openai.com/v1",
             Provider::OpenRouter => "https://openrouter.ai/api/v1",
             Provider::Compatible => self.api_base_url.as_deref().ok_or_else(|| {
-                anyhow::anyhow!("api_base_url wajib untuk custom atau compatible")
+                anyhow::anyhow!("Custom and compatible providers require api_base_url")
             })?,
         };
         Ok(base.trim_end_matches('/'))
@@ -80,45 +80,49 @@ impl Config {
 
     /// Periksa nama model, keamanan URL, dan ketersediaan kunci.
     pub fn check_ai(&self) -> Result<()> {
-        ensure!(!self.model.trim().is_empty(), "model kosong");
+        ensure!(!self.model.trim().is_empty(), "Model name is empty");
         let url = reqwest::Url::parse(self.endpoint()?)
-            .map_err(|_| anyhow::anyhow!("URL provider tidak valid"))?;
+            .map_err(|_| anyhow::anyhow!("Invalid provider URL"))?;
         ensure!(
             url.username().is_empty()
                 && url.password().is_none()
                 && url.query().is_none()
                 && url.fragment().is_none(),
-            "URL provider tidak boleh berisi kredensial, query atau fragment"
+            "Provider URLs cannot contain credentials, a query or a fragment"
         );
         if let Some(name) = self.key_name() {
             ensure!(
                 name.ends_with("_API_KEY")
                     && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
-                "gunakan nama variabel dengan akhiran _API_KEY"
+                "Use a variable name ending in _API_KEY"
             );
             ensure!(
                 url.scheme() == "https"
                     || (url.scheme() == "http"
                         && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))),
-                "Endpoint API memerlukan HTTPS"
+                "The API endpoint requires HTTPS"
             );
             ensure!(
                 self.api_key.as_ref().is_some_and(|v| !v.trim().is_empty()),
-                "atur {name} pada server"
+                "Set {name} on the server"
             );
         }
         Ok(())
     }
 
     /// Kirim satu permintaan dengan batas keluaran 512 token.
-    pub(super) async fn generate(&self, prompt: String) -> Result<(String, Option<i64>)> {
+    pub(super) async fn generate(
+        &self,
+        prompt: String,
+        instructions: &str,
+    ) -> Result<(String, Option<i64>)> {
         self.check_ai()?;
         let endpoint = self.endpoint()?;
         if self.provider == Provider::Ollama {
             let client: ollama::Client = ollama::ClientBuilder::new().base_url(endpoint).build();
             let agent = client
                 .agent(&self.model)
-                .preamble(INSTRUCTIONS)
+                .preamble(instructions)
                 .additional_params(json!({"num_predict":512,"think":false}))
                 .build();
             return answer(agent.completion(prompt, vec![]).await?.send().await?);
@@ -126,7 +130,7 @@ impl Config {
         let key = self
             .api_key
             .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("API key belum tersedia"))?;
+            .ok_or_else(|| anyhow::anyhow!("Missing API key"))?;
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
@@ -142,7 +146,7 @@ impl Config {
             json!({"max_tokens":512})
         };
         let agent = AgentBuilder::new(model)
-            .preamble(INSTRUCTIONS)
+            .preamble(instructions)
             .additional_params(limit)
             .build();
         answer(agent.completion(prompt, vec![]).await?.send().await?)
@@ -167,8 +171,11 @@ fn answer<T>(response: CompletionResponse<T>) -> Result<(String, Option<i64>)> {
 impl App {
     /// Batasi durasi permintaan lalu catat penggunaan dari respons sukses.
     async fn infer(&self, prompt: String) -> Result<String> {
-        let (answer, tokens) =
-            tokio::time::timeout(Duration::from_secs(90), self.cfg.generate(prompt)).await??;
+        let (answer, tokens) = tokio::time::timeout(
+            Duration::from_secs(90),
+            self.cfg.generate(prompt, INSTRUCTIONS),
+        )
+        .await??;
         sqlx::query("INSERT INTO usage VALUES(?,?)")
             .bind(now())
             .bind(tokens)

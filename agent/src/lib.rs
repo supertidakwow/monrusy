@@ -299,7 +299,7 @@ pub fn diagnose(cfg: &Config) -> Result<()> {
     ensure!(valid_id(&cfg.id), "invalid ID");
     destination(&cfg.server)?;
     key()?;
-    println!("{} · konfigurasi gateway dan kunci tersedia", cfg.id);
+    println!("{} · gateway configuration and key found", cfg.id);
     Ok(())
 }
 
@@ -326,12 +326,12 @@ pub async fn status(cfg: &Config) -> Result<()> {
     let state: State = response.json().await?;
     match state.last {
         Some(at) => println!(
-            "{} · {} · {}s lalu",
+            "{} · {} · {}s ago",
             cfg.id,
             if state.online { "online" } else { "offline" },
             now() - at
         ),
-        None => println!("{} · belum ada sampel", cfg.id),
+        None => println!("{} · no samples yet", cfg.id),
     }
     Ok(())
 }

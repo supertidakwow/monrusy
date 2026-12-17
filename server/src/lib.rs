@@ -221,7 +221,7 @@ async fn launch(mut cfg: Config, doctor: bool) -> Result<()> {
         if doctor {
             return Err(e);
         }
-        eprintln!("AI tidak tersedia: {e}");
+        eprintln!("AI unavailable: {e}");
     }
     let admin = if let Some(id) = &local {
         ensure!(
@@ -272,7 +272,7 @@ async fn launch(mut cfg: Config, doctor: bool) -> Result<()> {
     });
     telegram::start(app.clone(), doctor)?;
     if doctor {
-        println!("Konfigurasi dan SQLite OK");
+        println!("Configuration and SQLite checks passed");
         return Ok(());
     }
     // Hanya gateway yang membuka port HTTP.

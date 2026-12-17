@@ -18,25 +18,34 @@ monrusy tui --local
 
 Mode lokal mengambil sampel setiap detik. Riwayat hanya tersedia selama sesi terminal. Kamu bisa langsung melihat delapan proses dengan penggunaan CPU tertinggi tanpa menyiapkan database, bot, atau API key.
 
-Di tab **Ringkas**, tekan `w` untuk membandingkan nilai terbaru dengan rata-rata dan puncak dari 15, 60, atau 120 sampel terakhir. Rentang waktunya mengikuti interval pengambilan sampel. Riwayat tetap menyimpan sampai 120 sampel.
+Di tab **Overview**, tekan `w` untuk membandingkan nilai terbaru dengan rata-rata dan puncak dari 15, 60, atau 120 sampel terakhir. Rentang waktunya mengikuti interval pengambilan sampel. Riwayat tetap menyimpan sampai 120 sampel.
 
 Mulai 80 kolom, monitor tampil di kiri dan chat AI di kanan. Di layar sempit, tekan `F2` untuk berganti panel. Untuk melihat grafik penuh, tekan `F3` saat monitor aktif. Jika panel cukup lebar, indikator CPU, RAM, dan disk berubah menjadi grafik setelah delapan sampel. Skala ketiganya 0–100%. Grafik trafik mengikuti puncak pada rentang yang dipilih. Setiap kolom grafik menampilkan nilai tertinggi jika memuat beberapa sampel. Tanda `—` berarti data tidak tersedia.
 
 | Tombol | Fungsi |
 | --- | --- |
 | `F2` | Pindah fokus antara monitor dan chat |
+| `Ctrl+←` · `Ctrl+→` | Geser pemisah jika kedua panel punya cukup ruang |
 | `F3` | Perbesar panel aktif atau kembali ke dua panel |
 | `F4` | Sembunyikan panel aktif dan buka panel lainnya |
-| `/` · `Esc` | Tulis pesan dari monitor atau kembali dari chat |
+| `/` · `Esc` | Buka menu skill atau tutup menu |
 | `Enter` · `PgUp` · `PgDn` | Kirim pesan atau gulir chat |
-| `1` · `2` · `3` | Buka Ringkas, Riwayat, atau Proses. Saat membaca database, tab ketiga berisi Insiden. |
-| `w` | Ganti rentang grafik dan statistik di Ringkas |
-| `Tab` · `Shift+Tab` | Pindah tab |
+| `1` · `2` · `3` | Buka Overview, History, atau Processes. Saat membaca database, tab ketiga berisi Incidents. |
+| `w` | Ganti rentang grafik dan statistik di Overview |
+| `Tab` · `Shift+Tab` | Pindah tab monitor. Saat chat masih kosong, `Tab` mengisi contoh pertanyaan. |
 | `←` · `→` | Pilih mesin di gateway |
 | `↑` · `↓` · `Home` | Gulir atau kembali ke data terbaru |
 | `?` · `q` | Lihat bantuan atau keluar |
 
-Untuk chat, [atur provider AI](docs/operasi.md#ai-opsional) di `monrusy.toml` dan aktifkan `[ai]` dengan `enabled = true`. Tekan `/`, ketik pertanyaan, lalu tekan `Enter`. Chat mengirim metrik terbaru dan hingga tiga pasang pesan sebelumnya. Gunakan `/clear` untuk menghapus riwayat sesi.
+Untuk chat, [atur provider AI](docs/operasi.md#ai-opsional) di `monrusy.toml` dan aktifkan `[ai]` dengan `enabled = true`. Tekan `F2`, ketik pertanyaan, lalu tekan `Enter`. Chat mengirim metrik terbaru dan hingga tiga pasang pesan sebelumnya. Gunakan `/clear` untuk menghapus riwayat sesi.
+
+### Perintah chat
+
+Tekan `/` dari monitor atau chat kosong untuk melihat perintah bawaan dan skill terpasang di komputer yang menjalankan Monrusy. Tanda `✦` menunjukkan skill dari file `SKILL.md`. Pilih dengan `↑` atau `↓`, lengkapi dengan `Tab`, lalu tekan `Enter` untuk membaca deskripsi dan lokasi file.
+
+Gunakan `/findskill docker` untuk mencari nama atau deskripsi. [Daftar direktori dan pengaturan](docs/operasi.md#perintah-lokal). Pencarian berjalan offline tanpa token AI. Contoh berikut memakai tiga skill simulasi.
+
+![Menu perintah dan pencarian skill](docs/perintah.png)
 
 ## Instalasi
 

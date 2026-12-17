@@ -17,22 +17,43 @@ TUI Ratatui memakai latar dan warna teks bawaan terminal. Logo ASCII bergradasi 
 
 TUI membaca SQLite tanpa menulis data. Pemantauan tidak menjalankan bot, membuka port, mengirim metrik ke gateway atau memanggil AI. Jalankan `monrusy start` secara terpisah untuk menyimpan data dan memproses alert. Gunakan direktori kerja yang sama dengan layanan jika database memakai path relatif.
 
-- **Ringkas** menampilkan status, usia sampel, uptime, CPU, RAM, disk dan trafik. Grafik CPU, RAM dan disk memakai skala 0–100%. Grafik trafik mengikuti nilai tertinggi yang terlihat.
-- **Riwayat** memuat hingga 120 sampel terbaru.
-- **Proses** tersedia dalam mode lokal dan menampilkan delapan proses teratas menurut CPU. Tanpa file default atau dengan konfigurasi connect, TUI mengambil sampel lokal tiap detik dan hanya menyimpannya selama sesi.
-- **Insiden** menggantikan Proses untuk konfigurasi standalone dan gateway. TUI membaca SQLite setiap detik dan mendahulukan insiden aktif. Frekuensi pengumpulan tetap mengikuti konfigurasi layanan.
+- **Overview** menampilkan status, usia sampel, uptime, CPU, RAM, disk dan trafik. Grafik CPU, RAM dan disk memakai skala 0–100%. Grafik trafik mengikuti nilai tertinggi yang terlihat.
+- **History** memuat hingga 120 sampel terbaru.
+- **Processes** tersedia dalam mode lokal dan menampilkan delapan proses teratas menurut CPU. Tanpa file default atau dengan konfigurasi connect, TUI mengambil sampel lokal tiap detik dan hanya menyimpannya selama sesi.
+- **Incidents** menggantikan Processes untuk konfigurasi standalone dan gateway. TUI membaca SQLite setiap detik dan mendahulukan insiden aktif. Frekuensi pengumpulan tetap mengikuti konfigurasi layanan.
 
 Gunakan **Tab** atau **1–3** untuk berpindah halaman, **← →** untuk memilih mesin gateway, **↑ ↓** untuk menggulir, **Home** untuk kembali ke data terbaru, **?** untuk bantuan dan **q** untuk keluar. Gunakan terminal UTF-8 dengan dukungan warna 24-bit, disarankan 80×24 atau lebih besar. Tampilan ringkas tersedia mulai 48×18.
 
 ### Panel chat
 
-Mulai 80 kolom, monitor dan chat tampil berdampingan. Gunakan `F2` untuk mengganti fokus, `F3` untuk memperbesar panel aktif atau mengembalikan pembagian, dan `F4` untuk menyembunyikan panel aktif. Di layar sempit, `F2` bergantian menampilkan satu panel.
+Mulai 80 kolom, monitor dan chat tampil berdampingan. Gunakan `F2` untuk mengganti fokus, `F3` untuk memperbesar panel aktif atau mengembalikan pembagian, dan `F4` untuk menyembunyikan panel aktif. Tekan `Ctrl+←` atau `Ctrl+→` untuk menggeser pemisah empat kolom jika ada ruang. Garis jingga menandai tab monitor aktif dan garis biru muda menandai fokus chat. Di layar sempit, `F2` bergantian menampilkan satu panel.
 
-Chat memakai [konfigurasi AI](#ai-opsional) standalone atau gateway dari file yang dipilih, dengan `monrusy.toml` sebagai bawaan. Variabel API key harus tersedia di proses terminal. Status Siap menunjukkan konfigurasi lolos pemeriksaan lokal. Koneksi baru dicoba saat mengirim pesan.
+Chat memakai [konfigurasi AI](#ai-opsional) standalone atau gateway dari file yang dipilih, dengan `monrusy.toml` sebagai bawaan. Variabel API key harus tersedia di proses terminal. Status Ready menunjukkan konfigurasi lolos pemeriksaan lokal. Koneksi baru dicoba saat mengirim pesan.
 
-Tekan `/` dari monitor, ketik hingga 500 karakter, lalu tekan `Enter`. Provider menerima pertanyaan, sampel terbaru tanpa ID mesin, usia sampel dan hingga tiga pasang pesan sebelumnya. Jangan masukkan kredensial. Gunakan `PgUp` dan `PgDn` untuk menggulir, `End` untuk melihat jawaban terbaru, `Ctrl+U` untuk mengosongkan draf dan `Esc` untuk kembali ke monitor.
+Tekan `F2` dari monitor. Ketik hingga 500 karakter atau tekan `Tab` untuk memilih contoh pertanyaan sebelum percakapan dimulai. Kamu bisa menyunting contoh sebelum menekan `Enter` untuk mengirim. Provider menerima pertanyaan, sampel terbaru tanpa ID mesin, usia sampel dan hingga tiga pasang pesan sebelumnya. Jangan masukkan kredensial. Gunakan `PgUp` dan `PgDn` untuk menggulir, `End` untuk melihat jawaban terbaru, `Ctrl+U` untuk mengosongkan draf dan `Esc` untuk kembali ke monitor.
 
 Terminal menyimpan hingga 20 pasang pesan di memori. Perintah `/clear`, pergantian mesin dan keluar dari TUI menghapus percakapan lokal. Permintaan yang sudah terkirim dapat tetap diproses provider. Chat terminal tidak masuk cache atau laporan penggunaan SQLite.
+
+### Perintah lokal
+
+Saat fokus di chat, ketik `/` untuk membuka menu. Ketik sebagian nama perintah untuk menyaring hasil. Gunakan `↑` dan `↓` untuk memilih, `Tab` untuk melengkapi, `Enter` untuk menjalankan atau `Esc` untuk menutup menu. Dari monitor, `/` membuka menu jika draf kosong. Jika ada draf, tombol ini mengembalikan fokus ke draf.
+
+| Perintah | Hasil |
+| --- | --- |
+| `/findskill` | Cari skill terpasang berdasarkan nama dan deskripsi. Coba `/findskill docker`. |
+| `/status` | Lihat ringkasan sampel terakhir. |
+| `/cpu`, `/ram`, `/disk` | Lihat persentase penggunaan sumber daya. |
+| `/traffic`, `/uptime` | Lihat laju jaringan atau lama mesin aktif. |
+| `/model` | Lihat provider dan model yang dikonfigurasi. |
+| `/help`, `/clear` | Tampilkan menu atau hapus riwayat dan hasil lokal. |
+
+Setiap kali menu dibuka, Monrusy memindai direktori skill di komputer tempat TUI berjalan. Memilih mesin gateway lain tidak mengubah daftar skill. Entri `✦` berasal dari `SKILL.md`. Tekan `Enter` untuk melihat deskripsi dan lokasi file. Monrusy tidak memasang atau menjalankan skill.
+
+- Monrusy mencari subfolder `skills` dalam `.agents`, `.codex`, `.claude`, `.cursor`, `.github`, `.gemini`, `.gemini/antigravity`, `.copilot`, `.opencode`, `.config/opencode`, `.config/agents` dan `.monrusy` di direktori pengguna serta direktori kerja hingga akar repositori.
+- `CODEX_HOME/skills` dan `CLAUDE_CONFIG_DIR/skills` ikut diperiksa jika variabel tersebut tersedia. Tambahkan direktori absolut lewat `MONRUSY_SKILL_PATH`. Gunakan pemisah PATH sesuai sistem operasi.
+- Contoh file pengguna adalah `~/.agents/skills/docker-logs/SKILL.md`. Menu membaca `name` dan `description` dari header YAML. Tanpa header, nama folder dipakai. Pencarian dibatasi empat tingkat di bawah direktori skill. Berkas yang sama ditampilkan sekali. Nama yang bentrok diberi akhiran angka seperti `/disk-2`.
+
+ Menu tetap tersedia saat AI nonaktif. Perintah berawalan `/`, termasuk yang tidak dikenali, dan hasil lokal tidak dikirim ke model.
 
 Gunakan `monrusy --help` untuk panduan teks. Saat output dialihkan, perintah tanpa argumen menampilkan panduan teks.
 
