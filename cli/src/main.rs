@@ -4,6 +4,8 @@
 mod chat;
 /// Perintah dan skill lokal terminal.
 mod commands;
+/// Pembaca log lokal dan pengaturan tampilan.
+mod logs;
 /// Tata letak dan warna dashboard.
 mod screen;
 /// Penemuan skill lokal.
@@ -30,7 +32,7 @@ const HELP: &str = "MONRUSY  /  Server monitor
   monrusy doctor [file.toml]   Check configuration and credentials
   monrusy version              Show the version
 
-Run monrusy without arguments to open the dashboard in an interactive terminal.
+Run monrusy to choose a role on first launch or open your existing dashboard.
 The default configuration file is monrusy.toml.";
 
 /// Buka TUI pada terminal interaktif atau teruskan perintah ke runtime.
@@ -73,7 +75,7 @@ async fn main() -> Result<()> {
             let source = match args.get(1).map(String::as_str) {
                 Some("--local") => ViewSource::Local("local".into()),
                 None if !Path::new("monrusy.toml").try_exists()? => {
-                    ViewSource::Local("local".into())
+                    return monrusy_server::init("monrusy.toml");
                 }
                 path => monrusy_server::view_source(path.unwrap_or("monrusy.toml"))?,
             };

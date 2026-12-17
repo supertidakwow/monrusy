@@ -13,6 +13,7 @@ crossterm = "0.28"
 monrusy-common.workspace = true
 monrusy-agent = { path = "../agent" }
 serde.workspace=true
+toml.workspace=true
 serde_yaml_ng="0.10"
 
 [dev-dependencies]

@@ -19,7 +19,7 @@ pub struct Rules {
     pub ram_seconds: i64,
     /// Batas usia heartbeat dalam detik.
     pub offline_seconds: i64,
-    /// Pengali simpangan baku untuk mendeteksi lonjakan trafik.
+    /// Pengali simpangan baku untuk mendeteksi lonjakan metrik.
     pub sigma: f64,
 }
 impl Default for Rules {
@@ -44,8 +44,9 @@ struct Tracker {
     cpu: Option<i64>,
     /// Awal periode RAM tinggi dalam detik Unix.
     ram: Option<i64>,
-    /// Hingga 60 nilai trafik terakhir dalam byte per detik.
-    rates: Vec<f64>,
+    /// Pertahankan kunci rates dari format tracker lama.
+    #[serde(flatten)]
+    detector: Detector,
 }
 
 /// Ukur durasi pelanggaran beruntun dan reset saat nilainya kembali normal.
@@ -56,26 +57,6 @@ fn sustained(start: &mut Option<i64>, high: bool, t: i64, delay: i64) -> bool {
     }
     t - *start.get_or_insert(t) >= delay
 }
-impl Tracker {
-    /// Bandingkan trafik dengan riwayat sebelumnya sebelum memasukkan sampel baru.
-    fn spike(&mut self, v: f64, sigma: f64) -> bool {
-        let n = self.rates.len() as f64;
-        // Tunggu sepuluh sampel sebelum menilai lonjakan.
-        let high = if n >= 10. {
-            let mean = self.rates.iter().sum::<f64>() / n;
-            let variance = self.rates.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n;
-            v > mean + sigma * variance.sqrt().max(1024.)
-        } else {
-            false
-        };
-        self.rates.push(v);
-        if self.rates.len() > 60 {
-            self.rates.remove(0);
-        }
-        high
-    }
-}
-
 /// Buka satu koneksi SQLite dan buat tabel serta indeks yang belum ada.
 pub async fn open(url: &str) -> Result<SqlitePool> {
     let db = SqlitePoolOptions::new()
@@ -202,7 +183,6 @@ impl App {
                 "RAM",
                 sustained(&mut state.ram, m.ram > r.ram, t, r.ram_seconds),
             ),
-            ("Network", state.spike(m.bytes_sec as f64, r.sigma)),
         ];
         for (kind, on) in flags {
             // Jeda sampel tidak membuktikan bahwa beban sudah normal.
@@ -210,6 +190,9 @@ impl App {
                 continue;
             }
             transition(&mut tx, &m.id, kind, on, t, &data).await?;
+        }
+        for reading in state.detector.observe(m, r.sigma) {
+            transition(&mut tx, &m.id, reading.kind, reading.anomalous(), t, &data).await?;
         }
         if let Some(disk) = m.disk {
             transition(&mut tx, &m.id, "Disk", disk > r.disk, t, &data).await?;

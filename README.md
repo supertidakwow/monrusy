@@ -8,9 +8,17 @@ Pantau server Linux dan Windows dari terminal atau Telegram. Monrusy mencatat CP
 
 *Contoh gateway dengan data simulasi. Warna latar mengikuti terminal kamu.*
 
-## Coba langsung
+## Pertama kali menjalankan Monrusy
 
-Jika `monrusy` sudah ada di PATH, jalankan perintah ini untuk melihat kondisi mesin sekarang.
+Jalankan `monrusy` di terminal. Jika folder kerja belum memiliki `monrusy.toml`, pilih peran sebelum masuk dashboard.
+
+| Pilihan | Fungsi |
+| --- | --- |
+| `1` Standalone | Pantau mesin ini secara mandiri. |
+| `2` Agent | Kirim metrik ke gateway privat. |
+| `3` Gateway | Kelola beberapa agen dari satu tempat. |
+
+Panduan menyimpan konfigurasi dan menampilkan langkah berikutnya. Jalankan `monrusy start` untuk memulai layanan. Buka `monrusy tui` di terminal kedua untuk melihat dashboard. Jika hanya ingin melihat kondisi mesin tanpa konfigurasi, jalankan perintah berikut.
 
 ```sh
 monrusy tui --local
@@ -31,6 +39,8 @@ Mulai 80 kolom, monitor tampil di kiri dan chat AI di kanan. Di layar sempit, te
 | `/` · `Esc` | Buka menu skill atau tutup menu |
 | `Enter` · `PgUp` · `PgDn` | Kirim pesan atau gulir chat |
 | `1` · `2` · `3` | Buka Overview, History, atau Processes. Saat membaca database, tab ketiga berisi Incidents. |
+| `4` | Lihat lonjakan CPU, RAM, disk dan trafik di Anomalies. |
+| `5` | Buka Logs. Tekan `[` atau `]` untuk memilih file. |
 | `w` | Ganti rentang grafik dan statistik di Overview |
 | `Tab` · `Shift+Tab` | Pindah tab monitor. Saat chat masih kosong, `Tab` mengisi contoh pertanyaan. |
 | `←` · `→` | Pilih mesin di gateway |
@@ -38,6 +48,20 @@ Mulai 80 kolom, monitor tampil di kiri dan chat AI di kanan. Di layar sempit, te
 | `?` · `q` | Lihat bantuan atau keluar |
 
 Untuk chat, [atur provider AI](docs/operasi.md#ai-opsional) di `monrusy.toml` dan aktifkan `[ai]` dengan `enabled = true`. Tekan `F2`, ketik pertanyaan, lalu tekan `Enter`. Chat mengirim metrik terbaru dan hingga tiga pasang pesan sebelumnya. Gunakan `/clear` untuk menghapus riwayat sesi.
+
+### Anomali dan beberapa file log
+
+Tab **Anomalies** membandingkan metrik dengan 10–60 pembacaan sebelumnya per mesin. Layanan standalone atau gateway mencatat perubahan sebagai insiden dan meneruskan alert ke Telegram jika aktif. Deteksi berjalan tanpa AI.
+
+Untuk memantau beberapa file lokal di tab **Logs**, tambahkan tabel ini ke `monrusy.toml` dan buka ulang TUI.
+
+```toml
+[logs]
+api = 'logs/api.log'
+worker = 'logs/worker.log'
+```
+
+[Lihat aturan deteksi, batas pembacaan, dan contoh tampilan](docs/operasi.md#anomali-dan-log-lokal).
 
 ### Perintah chat
 

@@ -1,3 +1,8 @@
 # Gunakan HTTPS untuk gateway di mesin lain.
 id = "node01"
 server = "http://127.0.0.1:8080"
+
+# Opsional, buka tab Logs di komputer yang menjalankan TUI.
+# [logs]
+# api = 'logs/api.log'
+# worker = 'logs/worker.log'

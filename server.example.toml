@@ -22,3 +22,8 @@ ram_seconds = 180
 disk = 85
 offline_seconds = 60
 sigma = 3
+
+# Opsional, buka tab Logs di komputer yang menjalankan TUI.
+# [logs]
+# api = 'logs/api.log'
+# worker = 'logs/worker.log'

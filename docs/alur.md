@@ -15,7 +15,7 @@ flowchart TD
     E -->|Ya| F["Simpan di SQLite gateway"]
     E -->|Tidak| G["Tunggu sampel berikutnya"]
     G --> A
-    C --> H["Evaluasi aturan dan durasi"]
+    C --> H["Evaluasi ambang, durasi dan lonjakan dari riwayat per mesin"]
     F --> H
     I["Gateway memeriksa heartbeat setiap 5 detik"] --> J{"Status insiden berubah?"}
     H --> J

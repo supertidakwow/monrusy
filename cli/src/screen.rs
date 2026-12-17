@@ -429,6 +429,137 @@ fn conversation(f: &mut Frame, r: Rect, ui: &Ui) {
     }
 }
 
+/// Bandingkan nilai saat ini dengan rata-rata dan batas dinamis.
+fn anomalies(f: &mut Frame, r: Rect, ui: &Ui) {
+    if ui.readings.is_empty() {
+        line(f, r, 0, "Waiting for samples…", EDGE);
+        return;
+    }
+    line(
+        f,
+        r,
+        0,
+        format!("{:<9}{:>11}{:>12}{:>12}", "METRIC", "NOW", "AVG", "LIMIT"),
+        GOLD,
+    );
+    for (i, item) in ui.readings.iter().enumerate() {
+        let fmt = |v: f64| {
+            if item.kind == "Network" {
+                rate(v as u64)
+            } else {
+                percent(Some(v))
+            }
+        };
+        let limit = item
+            .limit
+            .map(fmt)
+            .unwrap_or_else(|| format!("{}/10", item.count));
+        let mean = if item.count > 0 {
+            fmt(item.mean)
+        } else {
+            "—".into()
+        };
+        line(
+            f,
+            r,
+            i as u16 + 1,
+            format!(
+                "{:<9}{:>11}{:>12}{:>12}",
+                format!(
+                    "{}{}",
+                    if item.anomalous() { "▲ " } else { "" },
+                    item.kind.trim_end_matches(" spike")
+                ),
+                fmt(item.value),
+                mean,
+                limit
+            ),
+            if item.anomalous() { PINK } else { INK },
+        );
+    }
+    let y = ui.readings.len() as u16 + 2;
+    let caption = if ui.spikes.is_empty() {
+        if ui.readings.iter().any(|v| v.limit.is_none()) {
+            "Learning from the first 10 samples".into()
+        } else {
+            "No recent anomalies".into()
+        }
+    } else {
+        format!("ANOMALY HISTORY · {}", ui.spikes.len())
+    };
+    line(f, r, y, caption, GOLD);
+    for (i, (at, item)) in ui
+        .spikes
+        .iter()
+        .rev()
+        .skip(ui.offset)
+        .take(r.height.saturating_sub(y + 1) as usize)
+        .enumerate()
+    {
+        let value = if item.kind == "Network" {
+            rate(item.value as u64)
+        } else {
+            percent(Some(item.value))
+        };
+        line(
+            f,
+            r,
+            y + 1 + i as u16,
+            format!("{:<12} {:>12}   {} ago", item.kind, value, age(now() - at)),
+            PINK,
+        );
+    }
+}
+
+/// Tampilkan log lokal terbaru tanpa mencampurnya dengan data agen.
+fn logs(f: &mut Frame, r: Rect, ui: &Ui) {
+    if ui.logs.count() == 0 {
+        line(f, r, 0, "No local log files configured", GOLD);
+        line(f, r, 2, "Add a [logs] section to your TOML file.", INK);
+        line(f, r, 4, "[logs]", CYAN);
+        line(f, r, 5, "app = 'app.log'", INK);
+        line(f, r, 6, "worker = 'worker.log'", INK);
+        return;
+    }
+    line(
+        f,
+        r,
+        0,
+        format!(
+            "LOCAL · {} · newest first",
+            ui.logs.selected().unwrap_or("All files")
+        ),
+        GOLD,
+    );
+    for (i, (name, text)) in ui
+        .logs
+        .visible()
+        .skip(ui.offset)
+        .take(r.height as usize - 1)
+        .enumerate()
+    {
+        let upper = text.to_ascii_uppercase();
+        let color = if upper.contains("ERROR") || upper.contains("FATAL") {
+            PINK
+        } else if upper.contains("WARN") {
+            GOLD
+        } else {
+            INK
+        };
+        let indent = name.len() as u16 + 2;
+        row(f, r, i as u16 + 1, vec![accent(name, CYAN)]);
+        f.render_widget(
+            Paragraph::new(text.as_ref())
+                .fg(color)
+                .scroll((0, ui.log_column)),
+            Rect::new(r.x + indent, r.y + i as u16 + 1, r.width - indent, 1),
+        );
+    }
+    if ui.logs.visible().next().is_none() {
+        line(f, r, 2, "Waiting for log lines…", EDGE);
+    }
+}
+
 /// Pertahankan tab monitor saat panel diperbesar atau disembunyikan.
 fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
     let w = r.width;
@@ -436,56 +567,71 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
     let mut nav = vec![];
     let mut underline = (0, 0);
     let mut x = 0;
-    for (i, label) in [
-        "Overview",
-        "History",
-        if ui.local { "Processes" } else { "Incidents" },
-    ]
-    .iter()
-    .enumerate()
-    {
-        let text = format!("{} {label}", i + 1);
+    let active = ui.active_anomalies();
+    let compact = w < 62;
+    let labels = if compact {
+        [
+            "Home",
+            "Hist",
+            if ui.local { "Proc" } else { "Inc" },
+            "Anomalies",
+            "Logs",
+        ]
+    } else {
+        [
+            "Overview",
+            "History",
+            if ui.local { "Processes" } else { "Incidents" },
+            "Anomalies",
+            "Logs",
+        ]
+    };
+    for (i, label) in labels.iter().enumerate() {
+        let alert = i == 3 && active > 0;
+        let text = if alert {
+            format!("4 Anomalies ({active})")
+        } else {
+            format!("{} {label}", i + 1)
+        };
         let width = text.len() as u16;
         if i == ui.page {
             underline = (x, width);
-            nav.push(accent(text, if ui.chatting { INK } else { PEACH }));
+            nav.push(accent(
+                text,
+                if alert {
+                    PINK
+                } else if ui.chatting {
+                    INK
+                } else {
+                    PEACH
+                },
+            ));
+        } else if alert {
+            nav.push(accent(text, PINK));
         } else {
             nav.push(Span::raw(text));
         }
-        nav.push(Span::raw("  "));
-        x += width + 2;
+        let gap = if compact { " " } else { "  " };
+        nav.push(Span::raw(gap));
+        x += width + gap.len() as u16;
     }
     row(f, r, 0, nav);
-    if w < 60 && ui.page == 0 {
-        right(
-            f,
-            r,
-            0,
-            format!("{}/{}", ui.data.samples.len().min(ui.window), ui.window),
-            GOLD,
-        );
-    } else if w >= 60 {
-        let caption = match ui.page {
-            0 => format!(
-                "{} / {} samples",
-                ui.data.samples.len().min(ui.window),
-                ui.window
-            ),
-            1 => format!("{} samples", ui.data.samples.len()),
-            _ if ui.local => "CPU ↓".into(),
-            _ => format!("{} active", ui.data.active),
-        };
-        right(
-            f,
-            r,
-            0,
-            caption,
-            if ui.page == 2 && ui.data.active > 0 {
-                PINK
-            } else {
-                GOLD
-            },
-        );
+    let caption = match ui.page {
+        0 if compact => format!("{}/{}", ui.data.samples.len().min(ui.window), ui.window),
+        0 => format!(
+            "{} / {} samples",
+            ui.data.samples.len().min(ui.window),
+            ui.window
+        ),
+        1 => format!("{} samples", ui.data.samples.len()),
+        2 if ui.local => "CPU ↓".into(),
+        2 => format!("{} active", ui.data.active),
+        3 => String::new(),
+        _ if ui.logs.count() == 1 => "1 file".into(),
+        _ => format!("{} files", ui.logs.count()),
+    };
+    if w >= x + caption.len() as u16 {
+        right(f, r, 0, caption, GOLD);
     }
     for y in [1, h - 2] {
         line(f, r, y, "─".repeat(w as usize), EDGE);
@@ -500,10 +646,10 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
     if ui.help {
         for (i, s) in [
             "SHORTCUTS",
-            "1  2  3     Switch tabs",
+            "1–5 tabs · 4 anomalies · 5 local logs",
             "F2 focus · F3 expand · F4 hide",
             "w           Show 15, 60 or 120 samples",
-            "← →         Select a gateway host",
+            "← → host · [ ] filter log source",
             "↑ ↓ scroll · Ctrl+← → resize panel",
             "/ menu · Esc monitor · /clear reset chat",
             "Esc         Close help",
@@ -514,6 +660,8 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
         {
             line(f, body, i as u16, *s, if i == 0 { GOLD } else { INK });
         }
+    } else if ui.page == 4 {
+        logs(f, body, ui);
     } else if ui.error {
         line(f, body, 1, "Can't read SQLite. Retrying…", PINK);
         line(f, body, 3, "Check the database path and permissions.", INK);
@@ -522,6 +670,7 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
         match ui.page {
             0 => summary(f, body, ui),
             1 => history(f, body, ui),
+            3 => anomalies(f, body, ui),
             _ if ui.local => processes(f, body, ui),
             _ => incidents(f, body, ui),
         }
@@ -537,12 +686,15 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
         if w >= 62 {
             hint("Tab", "switch");
         }
-        if ui.page == 0 {
+        if ui.page == 4 {
+            hint("[]", "file");
+            hint("↔↕", "scroll");
+        } else if ui.page == 0 {
             hint("w", "range");
-        } else if ui.page == 1 || !ui.local {
+        } else if ui.page == 1 || ui.page == 3 || !ui.local {
             hint("↑↓", "scroll");
         }
-        if ui.data.hosts.len() > 1 {
+        if ui.page != 4 && ui.data.hosts.len() > 1 {
             hint("←→", "server");
         }
         hint("?", "help");
@@ -718,6 +870,15 @@ fn summary(f: &mut Frame, r: Rect, ui: &Ui) {
         peak,
         CYAN,
     );
+    if ui.active_anomalies() > 0 {
+        line(
+            f,
+            r,
+            network_y + height + 1,
+            "▲ Unusual activity · press 4 for Anomalies",
+            PINK,
+        );
+    }
     let y = (network_y + height + 2).min(r.height - 2);
     if ui.local {
         let area = Rect::new(r.x, r.y + y, r.width, r.height - y);

@@ -288,3 +288,72 @@ async fn local_mute_and_overrides_keep_monitoring() -> Result<()> {
     );
     Ok(())
 }
+
+/// Pisahkan baseline per mesin, abaikan disk kosong dan kirim notifikasi saat status berubah.
+#[tokio::test]
+async fn anomalies_isolated_and_recover() -> Result<()> {
+    let app = fixture().await;
+    let mut m = metrics();
+    m.cpu = 15.;
+    m.ram = 30.;
+    for t in 0..10 {
+        app.record(&m, t).await?;
+    }
+    assert!(app.incidents().await?.is_empty());
+    m.cpu = 55.;
+    m.ram = 54.;
+    m.disk = Some(60.);
+    m.id = "node1".into();
+    app.record(&m, 10).await?;
+    assert!(app.incidents().await?.is_empty());
+    m.id = "node0".into();
+    app.record(&m, 10).await?;
+    let alerts = app.incidents().await?;
+    assert_eq!(alerts.len(), 3);
+    for kind in ["CPU spike", "RAM spike", "Disk spike"] {
+        assert!(
+            alerts
+                .iter()
+                .any(|i| i.host == "node0" && i.kind == kind && i.closed.is_none())
+        );
+    }
+    m.disk = None;
+    app.record(&m, 11).await?;
+    assert_eq!(app.incidents().await?.len(), 3);
+    m.cpu = 15.;
+    m.ram = 30.;
+    app.record(&m, 12).await?;
+    assert!(
+        app.incidents()
+            .await?
+            .iter()
+            .any(|i| i.kind == "Disk spike" && i.closed.is_none())
+    );
+    m.disk = Some(50.);
+    app.record(&m, 13).await?;
+    assert!(app.incidents().await?.iter().all(|i| i.closed.is_some()));
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM notifications")
+        .fetch_one(&app.db)
+        .await?;
+    assert_eq!(count, 6);
+    m.cpu = 70.;
+    app.record(&m, 100).await?;
+    assert_eq!(app.incidents().await?.len(), 3);
+    Ok(())
+}
+
+/// Tracker versi lama tetap membawa riwayat jaringan setelah pembaruan.
+#[tokio::test]
+async fn preserves_legacy_network_history() -> Result<()> {
+    let app = fixture().await;
+    let mut m = metrics();
+    app.record(&m, 1).await?;
+    sqlx::query("UPDATE hosts SET tracker=?")
+        .bind(json!({"cpu":1,"ram":1,"rates":vec![100.;10]}).to_string())
+        .execute(&app.db)
+        .await?;
+    m.bytes_sec = 100000;
+    app.record(&m, 2).await?;
+    assert_eq!(app.incidents().await?[0].kind, "Network");
+    Ok(())
+}

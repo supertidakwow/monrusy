@@ -24,6 +24,9 @@ use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 /// Analisis sesuai permintaan dan cache jawaban.
 mod ai;
+/// Deteksi statistik bersama untuk layanan dan terminal.
+mod anomaly;
+pub use anomaly::{Detector, Reading};
 /// Halaman web privat untuk gateway.
 mod dashboard;
 /// Pembacaan konfigurasi dan pemilihan mode.
@@ -36,7 +39,7 @@ mod tasks;
 mod telegram;
 use monrusy_common::{Action, Report, Task};
 use runtime::Telegram;
-pub use runtime::{Archive, Snapshot, TerminalAi, ViewSource, cli, start, view_source};
+pub use runtime::{Archive, Snapshot, TerminalAi, ViewSource, cli, init, start, view_source};
 use store::*;
 pub use store::{Incident, Sample};
 

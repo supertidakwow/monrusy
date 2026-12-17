@@ -24,8 +24,15 @@ retention_days = 7
 cpu = 90
 ram = 90
 disk = 85
+# Pengali simpangan baku untuk deteksi lonjakan.
+sigma = 3
 
 # Izinkan hanya layanan yang boleh dikelola admin.
 [services]
 enabled = false
 allowed = []
+
+# Opsional, buka tab Logs di komputer yang menjalankan TUI.
+# [logs]
+# api = 'logs/api.log'
+# worker = 'logs/worker.log'

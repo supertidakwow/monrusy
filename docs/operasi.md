@@ -4,7 +4,7 @@
 
 ## Dashboard terminal
 
-Jalankan `monrusy` tanpa argumen di terminal interaktif atau gunakan perintah berikut.
+Saat `monrusy` atau `monrusy tui` dijalankan di terminal interaktif tanpa `monrusy.toml`, panduan meminta pilihan Standalone (1), Agent (2) atau Gateway (3). Agent tetap disimpan sebagai `mode = "connect"`. Alias `mode = "agent"` juga diterima. Panduan tidak menyalakan layanan secara otomatis. Setelah mengatur kredensial, jalankan `monrusy start`. Buka kembali `monrusy` di folder yang sama untuk memakai konfigurasi tersimpan.
 
 ```sh
 monrusy tui --local       # Pantau langsung tanpa database
@@ -19,10 +19,36 @@ TUI membaca SQLite tanpa menulis data. Pemantauan tidak menjalankan bot, membuka
 
 - **Overview** menampilkan status, usia sampel, uptime, CPU, RAM, disk dan trafik. Grafik CPU, RAM dan disk memakai skala 0–100%. Grafik trafik mengikuti nilai tertinggi yang terlihat.
 - **History** memuat hingga 120 sampel terbaru.
-- **Processes** tersedia dalam mode lokal dan menampilkan delapan proses teratas menurut CPU. Tanpa file default atau dengan konfigurasi connect, TUI mengambil sampel lokal tiap detik dan hanya menyimpannya selama sesi.
+- **Processes** tersedia dalam mode lokal dan menampilkan delapan proses teratas menurut CPU. Dengan `--local` atau konfigurasi connect, TUI mengambil sampel lokal tiap detik dan hanya menyimpannya selama sesi.
 - **Incidents** menggantikan Processes untuk konfigurasi standalone dan gateway. TUI membaca SQLite setiap detik dan mendahulukan insiden aktif. Frekuensi pengumpulan tetap mengikuti konfigurasi layanan.
 
-Gunakan **Tab** atau **1–3** untuk berpindah halaman, **← →** untuk memilih mesin gateway, **↑ ↓** untuk menggulir, **Home** untuk kembali ke data terbaru, **?** untuk bantuan dan **q** untuk keluar. Gunakan terminal UTF-8 dengan dukungan warna 24-bit, disarankan 80×24 atau lebih besar. Tampilan ringkas tersedia mulai 48×18.
+Gunakan **Tab** atau **1–5** untuk berpindah halaman, **← →** untuk memilih mesin gateway, **↑ ↓** untuk menggulir, **Home** untuk kembali ke data terbaru, **?** untuk bantuan dan **q** untuk keluar. Gunakan terminal UTF-8 dengan dukungan warna 24-bit, disarankan 80×24 atau lebih besar. Tampilan ringkas tersedia mulai 48×18.
+
+### Anomali dan log lokal
+
+Tekan **4** untuk membuka tab **Anomalies**. Angka merah pada tab menunjukkan jumlah metrik yang melewati batas pada sampel terbaru. Tanda ▲ menandai barisnya. Saat data kembali normal atau kedaluwarsa, angka menghilang. Riwayat tetap terlihat selama sampelnya tersedia. Kolom NOW, AVG dan LIMIT menampilkan nilai terbaru, rata-rata sebelumnya dan batas atas. Selama masa belajar, LIMIT menunjukkan jumlah sampel yang sudah terkumpul. Tekan `w` di Overview untuk mengubah grafik tanpa mengubah aturan deteksi.
+
+![Contoh deteksi kenaikan RAM](anomalies.png)
+
+Setiap mesin memiliki riwayat terpisah. Setelah 10 nilai valid, batas atas dihitung dari maksimal 60 nilai sebelumnya dengan rumus `rata-rata + sigma × max(simpangan baku, batas minimum)`. Nilai `sigma` bawaan di `[rules]` adalah 3. Simpangan minimum CPU, RAM dan disk masing-masing 5, 2 dan 1 poin persentase. Trafik memakai 1024 B/s. Batas persentase maksimal 100%. Sampel disk kosong dilewati. Jeda sepanjang `offline_seconds` memulai riwayat baru. Pada standalone, batas jeda minimal tiga interval kolektor.
+
+Lonjakan ke atas memicu insiden tersendiri saat layanan berjalan. Aturan ambang tetap dan durasi beban tinggi masih berlaku. SQLite menyimpan riwayat detektor dan antrean notifikasi. TUI menghitung ulang tampilan dari maksimal 120 sampel yang tersedia, sehingga bagian awal grafik dapat berbeda dari insiden historis. Mode `--local` hanya menampilkan hasil selama sesi.
+
+Tekan **5** untuk membuka **Logs**. Tambahkan tabel berikut ke file konfigurasi yang dibuka oleh TUI.
+
+```toml
+[logs]
+api = 'logs/api.log'
+worker = 'logs/worker.log'
+# nginx = '/var/log/nginx/error.log'
+# windows = 'C:\Logs\service.log'
+```
+
+![Contoh dua sumber log lokal](logs.png)
+
+Jalur relatif dihitung dari direktori file TOML. Pilih hingga 32 file teks biasa dengan nama sumber 1–24 karakter ASCII berupa huruf, angka, titik, garis bawah atau tanda hubung. Selama tab Logs aktif, TUI membaca maksimal 32 KiB terbaru per file setiap detik. TUI menunggu akhir baris, membatasi setiap baris hingga 4096 byte dan menyimpan hingga 100 baris per sumber di memori. File yang tidak dapat dibaca dicoba lagi. Rotasi terdeteksi saat ukuran menyusut atau bagian akhir data lama berubah.
+
+Gunakan `[` dan `]` untuk memilih satu sumber atau semua file. Baris terbaru dari tiap file ditampilkan berselang-seling berdasarkan waktu pembacaan. Gunakan panah vertikal untuk menggulir, panah horizontal untuk membaca baris panjang, dan `Home` untuk kembali ke awal. File dibaca di komputer tempat TUI berjalan, termasuk saat membuka database gateway. Isi log tidak dikirim ke agen lain, Telegram atau AI.
 
 ### Panel chat
 
@@ -114,7 +140,7 @@ Konfigurasi lama tanpa mode dikenali melalui `server` untuk connect atau `[agent
 
 - Default 15 detik per sampel, retensi 7 hari. Sesuaikan `[monitoring]` dengan `interval_seconds` (1–3600) dan `retention_days` (1–365). Atur `offline_seconds` di gateway lebih besar dari interval seluruh agen.
 - CPU >90% selama 300 detik, RAM >90% selama 180 detik, disk tertinggi >85% atau kehilangan heartbeat 60 detik memicu insiden. Atur di `[rules]`. Gateway memeriksa mesin yang pernah mengirim sampel setiap 5 detik.
-- Trafik memakai byte masuk dan keluar per detik. Ambang lonjakan memakai rata-rata dan tiga simpangan baku dari 10–60 sampel sebelumnya, dengan minimum simpangan 1024 B/s.
+- Trafik memakai byte masuk dan keluar per detik. Lihat [aturan anomali](#anomali-dan-log-lokal).
 - Retensi berlaku untuk sampel, antrean notifikasi, tugas dan cache tanya jawab. Status terbaru, insiden, analisis insiden, pengaturan, penggunaan dan audit tetap tersimpan. Lindungi direktori data dan backup seperti data administratif.
 
 ## AI opsional

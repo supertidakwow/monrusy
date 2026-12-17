@@ -29,6 +29,10 @@ enum Mode {
 /// Kenali mode lama dan gabungkan pengaturan AI ke konfigurasi runtime.
 fn parse(text: &str) -> Result<Mode> {
     let mut t: toml::Table = toml::from_str(text)?;
+    // File log hanya dibaca oleh terminal pada mesin ini.
+    if let Some(logs) = t.remove("logs") {
+        let _: std::collections::BTreeMap<String, String> = logs.try_into()?;
+    }
     // Kenali konfigurasi lama dari kolom server atau tabel agents.
     let mode = t
         .remove("mode")
@@ -45,7 +49,7 @@ fn parse(text: &str) -> Result<Mode> {
             .into()
         });
     match mode.as_str() {
-        "connect" => return Ok(Mode::Node(t.try_into()?)),
+        "connect" | "agent" => return Ok(Mode::Node(t.try_into()?)),
         "gateway" => {
             ensure!(!t.contains_key("id"), "gateway does not use id");
         }
@@ -101,16 +105,22 @@ fn ask(question: &str) -> Result<String> {
     print!("{question} ");
     io::stdout().flush()?;
     let mut value = String::new();
-    io::stdin().read_line(&mut value)?;
+    ensure!(
+        io::stdin().read_line(&mut value)? > 0,
+        "Setup cancelled. No configuration saved."
+    );
     Ok(value.trim().to_owned())
 }
 
 /// Validasi hasil panduan sebelum membuat berkas baru tanpa menimpa konfigurasi.
-fn init(path: &str) -> Result<()> {
-    let mode = match ask("1 Standalone [default] / 2 Connect / 3 Gateway")?.as_str() {
-        "" | "1" => "standalone",
-        "2" => "connect",
-        "3" => "gateway",
+pub fn init(path: &str) -> Result<()> {
+    println!(
+        "MONRUSY  /  Choose a role\n\n  1  Standalone   Monitor this machine independently\n  2  Agent        Send metrics to a gateway\n  3  Gateway      Monitor multiple agents from one place\n"
+    );
+    let mode = match ask("Role [1]")?.to_ascii_lowercase().as_str() {
+        "" | "1" | "standalone" => "standalone",
+        "2" | "agent" | "connect" => "connect",
+        "3" | "gateway" => "gateway",
         _ => anyhow::bail!("Choose 1–3"),
     };
     let mut t: toml::Table = toml::from_str(match mode {
@@ -119,7 +129,11 @@ fn init(path: &str) -> Result<()> {
         _ => include_str!("../../monrusy.example.toml"),
     })?;
     t.insert("mode".into(), mode.into());
-    let mut id = ask("First host ID [node01]")?;
+    let mut id = ask(if mode == "gateway" {
+        "First agent ID [node01]"
+    } else {
+        "Host ID [node01]"
+    })?;
     if id.is_empty() {
         id = "node01".into()
     }
@@ -171,10 +185,15 @@ fn init(path: &str) -> Result<()> {
         services.insert("allowed".into(), toml::Value::Array(allowed));
         t.insert("services".into(), services.into());
     }
-    let data = toml::to_string_pretty(&t)?;
+    let mut data = toml::to_string_pretty(&t)?;
+    data.push_str("\n# Optional local files for the Logs tab\n# [logs]\n# app = 'app.log'\n# worker = 'worker.log'\n");
     parse(&data)?;
     std::fs::File::create_new(path)?.write_all(data.as_bytes())?;
     println!("Saved to {path}");
+    println!("Next, run monrusy start {path}");
+    if mode != "connect" {
+        println!("Open monrusy tui {path} in another terminal.");
+    }
     Ok(())
 }
 

@@ -8,6 +8,11 @@ use std::time::{Duration, Instant};
 
 /// Status tampilan yang dipertahankan antarframe.
 pub struct Ui {
+    /// Hasil deteksi dari jendela sampel mesin terpilih.
+    pub readings: Vec<monrusy_server::Reading>,
+    pub spikes: Vec<(i64, monrusy_server::Reading)>,
+    pub logs: crate::logs::Logs,
+    pub log_column: u16,
     /// Lebar monitor pilihan pengguna dalam kolom terminal.
     pub divider: Option<u16>,
     /// Fokus keyboard berada di kolom pesan.
@@ -30,6 +35,10 @@ impl Ui {
     /// Mulai di tab ringkasan dengan data kosong.
     pub fn new(mode: &'static str, selected: String, local: bool) -> Self {
         Self {
+            readings: vec![],
+            spikes: vec![],
+            logs: Default::default(),
+            log_column: 0,
             divider: None,
             chatting: false,
             solo: false,
@@ -113,6 +122,34 @@ impl Ui {
         false
     }
 
+    /// Hitung ulang dari riwayat terpilih agar refresh SQLite tidak menggandakan sampel.
+    fn detect(&mut self, sigma: f64, gap: i64) {
+        let mut detector = monrusy_server::Detector::default();
+        let mut last = None;
+        self.spikes.clear();
+        self.readings.clear();
+        for s in &self.data.samples {
+            if last.is_some_and(|t| s.at - t >= gap) {
+                detector = Default::default();
+            }
+            last = Some(s.at);
+            self.readings = detector.observe(&s.metrics, sigma);
+            for reading in &self.readings {
+                if reading.anomalous() {
+                    self.spikes.push((s.at, reading.clone()));
+                }
+            }
+        }
+    }
+
+    /// Hitung metrik yang melewati batas pada sampel terbaru yang masih valid.
+    pub fn active_anomalies(&self) -> usize {
+        if self.error || !self.data.online {
+            return 0;
+        }
+        self.readings.iter().filter(|item| item.anomalous()).count()
+    }
+
     /// Navigasi khusus panel monitor.
     fn monitor_key(&mut self, k: KeyEvent) -> bool {
         use KeyCode::*;
@@ -127,19 +164,32 @@ impl Ui {
                 };
             }
             Char('?') => self.help = true,
-            Tab => self.page = (page + 1) % 3,
-            BackTab => self.page = (page + 2) % 3,
-            Char(c @ '1'..='3') => self.page = c as usize - '1' as usize,
+            Tab => self.page = (page + 1) % 5,
+            BackTab => self.page = (page + 4) % 5,
+            Char(c @ '1'..='5') => self.page = c as usize - '1' as usize,
             Up | Char('k') => self.offset = self.offset.saturating_sub(1),
-            Down | Char('j') if page == 1 || (page == 2 && !self.local) => {
-                let n = if self.page == 1 {
-                    self.data.samples.len()
-                } else {
-                    self.data.incidents.len()
+            Left if page == 4 => self.log_column = self.log_column.saturating_sub(12),
+            Right if page == 4 => self.log_column = (self.log_column + 12).min(4096),
+            Char(c @ ('[' | ']')) if page == 4 => {
+                let n = self.logs.count() + 1;
+                self.log_column = 0;
+                self.logs.filter = (self.logs.filter + if c == ']' { 1 } else { n - 1 }) % n;
+                self.offset = 0;
+            }
+            Down | Char('j') => {
+                let n = match page {
+                    1 => self.data.samples.len(),
+                    2 if !self.local => self.data.incidents.len(),
+                    3 => self.spikes.len(),
+                    4 => self.logs.visible().count(),
+                    _ => 0,
                 };
                 self.offset = (self.offset + 1).min(n.saturating_sub(1));
             }
-            Home => self.offset = 0,
+            Home => {
+                self.offset = 0;
+                self.log_column = 0;
+            }
             _ => {}
         }
         if page != self.page {
@@ -179,6 +229,11 @@ async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource, path: &s
             None,
         ),
     };
+    let (logs, sigma, gap) =
+        crate::logs::load(std::path::Path::new(path), ui.mode == "STANDALONE")?;
+    ui.logs = logs;
+    let mut log_task: Option<tokio::task::JoinHandle<crate::logs::Logs>> = None;
+    let mut log_refresh = Instant::now();
     ui.chat.notice = "Set enabled = true under [ai] to enable chat.".into();
     if std::path::Path::new(path).exists() {
         match monrusy_server::TerminalAi::load(path) {
@@ -196,8 +251,27 @@ async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource, path: &s
     let mut scanning = None;
     let mut menu_open = false;
     loop {
+        // Baca file di thread terpisah agar disk lambat tidak menahan keyboard.
+        if log_task.as_ref().is_some_and(|t| t.is_finished()) {
+            let mut logs = log_task.take().unwrap().await?;
+            logs.filter = ui.logs.filter;
+            ui.logs = logs;
+            dirty = true;
+        }
+        if ui.page == 4
+            && ui.logs.count() > 0
+            && log_task.is_none()
+            && Instant::now() >= log_refresh
+        {
+            let mut logs = ui.logs.clone();
+            log_task = Some(tokio::task::spawn_blocking(move || {
+                logs.refresh();
+                logs
+            }));
+            log_refresh = Instant::now() + Duration::from_secs(1);
+        }
         // Ambil daftar proses untuk ringkasan dan tab Proses.
-        if ui.local && ui.page != 1 && (top.is_none() || Instant::now() >= refresh) {
+        if ui.local && matches!(ui.page, 0 | 2) && (top.is_none() || Instant::now() >= refresh) {
             if top.as_ref().is_some_and(|task| task.is_finished()) {
                 ui.processes = top.take().unwrap().await?;
             }
@@ -222,6 +296,7 @@ async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource, path: &s
                     Err(_) => ui.error = true,
                 }
             }
+            ui.detect(sigma, gap);
             refresh = Instant::now() + Duration::from_secs(1);
             dirty = true;
         }
@@ -246,7 +321,7 @@ async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource, path: &s
             term.draw(|frame| crate::screen::draw(frame, &ui))?;
         }
         let wait = refresh.saturating_duration_since(Instant::now());
-        let wait = if scanning.is_some() {
+        let wait = if scanning.is_some() || log_task.is_some() {
             wait.min(Duration::from_millis(50))
         } else {
             wait
@@ -283,6 +358,7 @@ async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource, path: &s
                 );
             } else if !ui.help
                 && !ui.chatting
+                && ui.page != 4
                 && matches!(k.code, KeyCode::Left | KeyCode::Right)
                 && ui.data.hosts.len() > 1
             {
@@ -365,7 +441,7 @@ mod tests {
                 && full.contains("vps-01")
         );
         for (w, h) in [(1, 1), (47, 17), (48, 18), (72, 23), (80, 24), (120, 40)] {
-            for i in 0..3 {
+            for i in 0..5 {
                 ui.page = i;
                 render(&ui, w, h);
             }
@@ -488,6 +564,50 @@ mod tests {
         ui.chat.input = "/clear".into();
         ui.key(key(KeyCode::Enter));
         assert!(ui.chat.local.is_none());
+    }
+
+    /// Nama tab dan indikator tetap terbaca bersama tab Logs pada panel sempit.
+    #[test]
+    fn anomaly_tab_badge() {
+        let mut ui = populated();
+        ui.local = true;
+        let m = &mut ui.data.samples.last_mut().unwrap().metrics;
+        m.ram = 92.;
+        m.disk = Some(75.);
+        ui.detect(3., 60);
+        for (w, h) in [(48, 18), (80, 24), (96, 28), (128, 32)] {
+            let screen = render(&ui, w, h);
+            assert!(screen.contains("4 Anomalies (2)") && screen.contains("5 Logs"));
+        }
+        ui.data.online = false;
+        assert!(!render(&ui, 80, 24).contains("Anomalies ("));
+        ui.data.online = true;
+        let mut next = ui.data.samples[0].metrics.clone();
+        next.cpu = 10.;
+        ui.data.samples.push(Sample {
+            at: now(),
+            metrics: next,
+        });
+        ui.detect(3., 60);
+        ui.page = 3;
+        let screen = render(&ui, 80, 24);
+        assert!(!screen.contains("Anomalies (") && screen.contains("RAM spike"));
+    }
+
+    /// Periksa deteksi lokal dan akses log saat SQLite belum tersedia.
+    #[test]
+    fn extra_tabs() {
+        let mut ui = populated();
+        ui.data.samples.last_mut().unwrap().metrics.ram = 80.;
+        ui.detect(3., 60);
+        let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        ui.key(key(KeyCode::Char('4')));
+        assert!(render(&ui, 80, 24).contains("RAM spike"));
+        ui.key(key(KeyCode::Tab));
+        ui.error = true;
+        assert!(render(&ui, 80, 24).contains("[logs]"));
+        ui.key(key(KeyCode::Tab));
+        assert_eq!(ui.page, 0);
     }
 
     /// Uji perpindahan tab, gulir, bantuan, dan galat SQLite.
