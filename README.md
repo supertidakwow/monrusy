@@ -6,7 +6,7 @@ Pantau server Linux dan Windows dari terminal atau Telegram. Monrusy mencatat CP
 
 ![Panel monitor gateway dan chat AI berdampingan](docs/terminal.png)
 
-*Contoh gateway dengan data simulasi. Warna latar mengikuti terminal kamu.*
+*Tema pixel pada gateway dengan data simulasi. Warna latar mengikuti terminal kamu.*
 
 ## Pertama kali menjalankan Monrusy
 

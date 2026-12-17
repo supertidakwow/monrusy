@@ -113,7 +113,7 @@ fn header(f: &mut Frame, r: Rect, ui: &Ui) {
         format!("MONRUSY  /  {}", ui.mode)
     };
     row(f, info, 0, vec![accent(title, GOLD), Span::raw(index)]);
-    right(f, info, 0, format!("● {state}"), color);
+    right(f, info, 0, format!("■ {state}"), color);
     row(f, info, 1, vec![accent(name, INK)]);
     if let Some(s) = d.samples.last() {
         let elapsed = now() - s.at;
@@ -283,7 +283,7 @@ fn conversation(f: &mut Frame, r: Rect, ui: &Ui) {
     );
     line(f, r, 1, "─".repeat(r.width as usize), EDGE);
     if ui.chatting {
-        line(f, r, 1, "━━━━━━━━━", CYAN);
+        line(f, r, 1, "▀▀▀▀▀▀▀▀▀", CYAN);
     }
     let area = Rect::new(r.x, r.y + 2, r.width, r.height - 6);
     let empty = chat.history.is_empty() && chat.pending.is_none() && chat.local.is_none();
@@ -294,15 +294,16 @@ fn conversation(f: &mut Frame, r: Rect, ui: &Ui) {
         let mut lines = vec![];
 
         if empty {
-            if area.height >= 12 || (area.height >= 10 && chat.client.is_none()) {
-                for (i, art) in ["   ▄█▄   ", " ▟▀▀▀▀▀▙ ", " █ ▀ ▀ █ ", " ▀▀█▀█▀▀ "]
-                    .iter()
-                    .enumerate()
-                {
-                    lines.push(
-                        Line::from(accent(*art, Color::Indexed([221, 215, 209, 203][i])))
-                            .centered(),
-                    );
+            if area.height >= 12 || (area.height >= 11 && chat.client.is_none()) {
+                // Spasi kanan menggeser antena dan kaki ke kiri.
+                for (art, color) in [
+                    ("▄█▄     ", 222),
+                    ("▄█▀▀▀▀▀█▄  ", 221),
+                    ("▐█  █ █  █▌ ", 215),
+                    ("▀█▄▄▄▄▄█▀  ", 209),
+                    ("▀▀   ▀▀   ", 203),
+                ] {
+                    lines.push(Line::from(accent(art, Color::Indexed(color))).centered());
                 }
                 lines.push(Line::raw(""));
             }
@@ -364,14 +365,14 @@ fn conversation(f: &mut Frame, r: Rect, ui: &Ui) {
         f,
         r,
         r.height - 4,
-        format!("╭{}╮", "─".repeat(r.width as usize - 2)),
+        format!("┌{}┐", "─".repeat(r.width as usize - 2)),
         border,
     );
     line(
         f,
         r,
         r.height - 2,
-        format!("╰{}╯", "─".repeat(r.width as usize - 2)),
+        format!("└{}┘", "─".repeat(r.width as usize - 2)),
         border,
     );
     line(f, r, r.height - 3, "│", border);
@@ -639,7 +640,7 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
     if !ui.chatting {
         let (offset, width) = underline;
         let tab = Rect::new(r.x + offset, r.y, width, 2);
-        line(f, tab, 1, "━".repeat(width as usize), PEACH);
+        line(f, tab, 1, "▀".repeat(width as usize), PEACH);
     }
     let start = if h >= 16 { 3 } else { 2 };
     let body = Rect::new(r.x, r.y + start, w, h - start - 2);
@@ -739,6 +740,15 @@ pub(crate) fn percent(value: Option<f64>) -> String {
     value.map_or_else(|| "—".into(), |v| format!("{v:.1}%"))
 }
 
+/// Bagi lebar indikator menjadi blok terisi dan sisa kapasitas.
+fn pixel_meter(value: f64, width: u16, color: Color) -> [Span<'static>; 2] {
+    let used = (value.clamp(0., 100.) * f64::from(width) / 100.).round() as usize;
+    [
+        Span::styled("█".repeat(used), Style::new().fg(color)),
+        Span::styled("░".repeat(width as usize - used), Style::new().fg(EDGE)),
+    ]
+}
+
 /// Bandingkan beban saat ini dengan riwayat mesin terpilih.
 fn summary(f: &mut Frame, r: Rect, ui: &Ui) {
     let all = &ui.data.samples;
@@ -777,18 +787,11 @@ fn summary(f: &mut Frame, r: Rect, ui: &Ui) {
             // Tampilkan indikator kapasitas sampai tren memiliki cukup titik.
             if vals.len() < 8 {
                 if let Some(v) = vals.last().copied().flatten() {
-                    let filled = (v.clamp(0., 100.) * f64::from(col.width) / 100.).round() as usize;
                     row(
                         f,
                         col,
                         graph / 2 + 1,
-                        vec![
-                            Span::styled("━".repeat(filled), Style::new().fg(color)),
-                            Span::styled(
-                                "┄".repeat(col.width as usize - filled),
-                                Style::new().fg(EDGE),
-                            ),
-                        ],
+                        pixel_meter(v, col.width, color).to_vec(),
                     );
                 } else {
                     line(f, col, graph / 2 + 1, "No data yet", EDGE);
@@ -817,20 +820,16 @@ fn summary(f: &mut Frame, r: Rect, ui: &Ui) {
                 );
             }
             let y = i as u16 + 1;
-            let filled = vals
-                .last()
-                .copied()
-                .flatten()
-                .map(|v| (v.clamp(0., 100.) * f64::from(gauge) / 100.).round() as usize);
-            let n = filled.unwrap_or(0);
+            let value = vals.last().copied().flatten().unwrap_or_default();
+            let [used, free] = pixel_meter(value, gauge, color);
             row(
                 f,
                 r,
                 y,
                 vec![
                     accent(format!("{name:<5}"), color),
-                    Span::styled("▰".repeat(n), Style::new().fg(color)),
-                    Span::styled("▱".repeat(gauge as usize - n), Style::new().fg(EDGE)),
+                    used,
+                    free,
                     accent(format!("{current:>7}"), color),
                     Span::raw(format!("{avg:>11}{peak:>9}")),
                 ],
@@ -870,7 +869,9 @@ fn summary(f: &mut Frame, r: Rect, ui: &Ui) {
         peak,
         CYAN,
     );
-    if ui.active_anomalies() > 0 {
+    let y = (network_y + height + 2).min(r.height - 2);
+    // Pada layar kecil, peringatan tetap terlihat di tab Anomalies.
+    if network_y + height + 1 < y && ui.active_anomalies() > 0 {
         line(
             f,
             r,
@@ -879,7 +880,6 @@ fn summary(f: &mut Frame, r: Rect, ui: &Ui) {
             PINK,
         );
     }
-    let y = (network_y + height + 2).min(r.height - 2);
     if ui.local {
         let area = Rect::new(r.x, r.y + y, r.width, r.height - y);
         processes(f, area, ui);
