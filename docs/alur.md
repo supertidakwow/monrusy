@@ -19,6 +19,10 @@ flowchart TD
     F --> H
     I["Gateway memeriksa heartbeat setiap 5 detik"] --> J{"Status insiden berubah?"}
     H --> J
+    H --> R["Ukur tren ruang bebas tiap volume"]
+    R --> S{"Baru masuk batas hari menuju penuh?"}
+    S -->|Ya| M
+    S -->|Tidak| T["Perbarui proyeksi tanpa pesan"]
     J -->|Tidak| K["Tanpa notifikasi baru"]
     J -->|Ya| L["Buka atau tutup insiden"]
     L --> M{"Notifikasi dijeda?"}

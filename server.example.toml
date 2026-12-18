@@ -20,8 +20,16 @@ cpu_seconds = 300
 ram = 90
 ram_seconds = 180
 disk = 85
+disk_forecast_days = 7
 offline_seconds = 60
 sigma = 3
+
+# Aturan opsional per container. Metrik: cpu, memory (% limit), memory_bytes.
+# [[rules.containers]]
+# name = "web"
+# metric = "cpu"
+# threshold = 80
+# host = "node01"
 
 # Opsional, buka tab Logs di komputer yang menjalankan TUI.
 # [logs]

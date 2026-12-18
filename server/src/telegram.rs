@@ -1,6 +1,7 @@
 //! Bot Telegram untuk pemantauan dan kontrol layanan oleh admin.
 
 use super::*;
+use crate::management::{Command, Origin, Response as Managed, Target};
 use serde_json::Value;
 
 /// Klien Telegram untuk satu tujuan percakapan.
@@ -88,13 +89,18 @@ impl Bot {
     }
     /// Pecah teks panjang pada batas karakter agar setiap pesan muat.
     async fn send(&self, msg: &str) -> Result<()> {
+        self.send_to(self.chat, msg, false).await
+    }
+    /// Kirim log hanya ke chat privat admin yang meminta.
+    async fn send_to(&self, chat: i64, msg: &str, private: bool) -> Result<()> {
         let chars: Vec<_> = msg.chars().collect();
         for part in chars.chunks(3500) {
-            self.api(
-                "sendMessage",
-                json!({"chat_id":self.chat,"text":part.iter().collect::<String>()}),
-            )
-            .await?;
+            let mut body = json!({"chat_id":chat,"text":part.iter().collect::<String>()});
+            if private {
+                body["link_preview_options"] = json!({"is_disabled":true});
+                body["protect_content"] = json!(true);
+            }
+            self.api("sendMessage", body).await?;
         }
         Ok(())
     }
@@ -105,7 +111,20 @@ impl Bot {
                 .fetch_optional(&self.app.db)
                 .await?;
         let Some((id, msg)) = next else {
-            return Ok(false);
+            let channel = self.channel();
+            let Some(reply) = self.app.reply(&channel).await? else {
+                return Ok(false);
+            };
+            if self.allowed(reply.admin) {
+                let dest = if reply.private {
+                    reply.admin
+                } else {
+                    self.chat
+                };
+                self.send_to(dest, &reply.text, reply.private).await?;
+            }
+            self.app.acknowledge(&channel, &reply.task).await?;
+            return Ok(true);
         };
         self.send(&msg).await?;
         sqlx::query("DELETE FROM notifications WHERE rowid=?")
@@ -114,6 +133,30 @@ impl Bot {
             .await?;
         Ok(true)
     }
+    /// Tanpa daftar admin, hanya pemilik chat privat yang dapat memberi perintah.
+    fn allowed(&self, admin: i64) -> bool {
+        if admin <= 0 {
+            return false;
+        }
+        let admins = self
+            .app
+            .cfg
+            .telegram
+            .as_ref()
+            .map(|t| t.admin_ids.as_slice())
+            .unwrap_or_default();
+        if admins.is_empty() {
+            admin == self.chat && self.chat > 0
+        } else {
+            admins.contains(&admin)
+        }
+    }
+
+    /// Ikat konfirmasi dan hasil ke percakapan asal.
+    fn channel(&self) -> String {
+        format!("telegram:{}", self.chat)
+    }
+
     /// Periksa chat dan pengirim untuk pesan maupun tombol sebelum menjalankan perintah.
     async fn poll(&self, offset: &mut i64) -> Result<()> {
         let updates = self
@@ -136,20 +179,7 @@ impl Bot {
             let Some(admin) = user["id"].as_i64() else {
                 continue;
             };
-            let admins = self
-                .app
-                .cfg
-                .telegram
-                .as_ref()
-                .map(|t| t.admin_ids.as_slice())
-                .unwrap_or_default();
-            // Tanpa daftar admin, hanya pemilik chat privat yang boleh memberi perintah.
-            let allowed = if admins.is_empty() {
-                admin == self.chat && self.chat > 0
-            } else {
-                admins.contains(&admin)
-            };
-            if !allowed || msg["chat"]["id"] != self.chat || user["is_bot"] == true {
+            if !self.allowed(admin) || msg["chat"]["id"] != self.chat || user["is_bot"] == true {
                 continue;
             }
             if callback.is_object() {
@@ -219,6 +249,11 @@ impl Bot {
     /// Pilih mesin aktif per admin lalu arahkan perintah ke data, AI, atau antrean tugas.
     async fn handle(&self, admin: i64, text: &str) -> Result<String> {
         let args: Vec<_> = text.split_whitespace().collect();
+        let channel = self.channel();
+        let origin = Origin {
+            channel: &channel,
+            admin,
+        };
         let app = &self.app;
         let db = &app.db;
         match args.as_slice() {
@@ -240,7 +275,7 @@ impl Bot {
             }
             ["/confirm" | "/cancel", id] => {
                 let yes = args[0] == "/confirm";
-                let Some(host) = app.confirm(admin, id, yes).await? else {
+                let Some(host) = app.confirm(origin, id, yes).await? else {
                     return Ok("Konfirmasi tidak berlaku.".into());
                 };
                 return Ok(format!(
@@ -284,6 +319,37 @@ impl Bot {
                 None => return self.server_menu().await,
             }
         };
+        let request = match args.as_slice() {
+            ["/containers"] => Some(Command::Containers),
+            ["/logs", name] => Some(Command::Logs(name)),
+            ["/restart", name] => Some(Command::Restart(Target::Auto, name)),
+            ["/restart", "container", name] => Some(Command::Restart(Target::Container, name)),
+            ["/restart", "service", name] => Some(Command::Restart(Target::Service, name)),
+            _ => None,
+        };
+        if let Some(request) = request {
+            return match app.manage(origin, &host, request).await? {
+                Managed::Message(text) => Ok(text),
+                Managed::Ambiguous(name) => Ok(format!(
+                    "Nama dipakai dua target. Pilih /restart service {name} atau /restart container {name}."
+                )),
+                Managed::Queued => Ok(format!(
+                    "{host} · Log akan dikirim lewat chat pribadi. Pastikan kamu sudah membuka chat dengan bot."
+                )),
+                Managed::Confirm { id, target } => {
+                    self.menu(
+                        &format!(
+                            "Restart {target} di {host}? Layanan akan terputus. Berlaku 60 detik."
+                        ),
+                        &[&[
+                            ("Konfirmasi", &format!("/confirm {id}")),
+                            ("Batal", &format!("/cancel {id}")),
+                        ]],
+                    )
+                    .await
+                }
+            };
+        }
         let status = self.command(&format!("/status {host}")).await?;
         let action = match args.as_slice() {
             ["/start" | "/menu"] => {
@@ -292,6 +358,7 @@ impl Bot {
                         &format!("Monrusy · {host}\n{status}"),
                         &[
                             &[("Resources", "/resources"), ("Services", "/services")],
+                            &[("Containers", "/containers")],
                             &[("Alerts", "/alerts"), ("History", "/history")],
                             &[("AI", "/ai"), ("Settings", "/settings")],
                             &[("Refresh", "/start"), ("Servers", "/servers")],
@@ -347,13 +414,31 @@ impl Bot {
                 return Ok(format!("{host} · {line} · {}s lalu", now() - sample.at));
             }
             ["/top"] => Action::Top,
-            ["/disk"] => Action::Disk,
+            ["/disk"] => {
+                // Gunakan sampel terukur agar proyeksi sama dengan dashboard.
+                if let Some(s) = app
+                    .history(&host, 1)
+                    .await?
+                    .pop()
+                    .filter(|s| !s.metrics.volumes.is_empty())
+                {
+                    let rows = s
+                        .metrics
+                        .volumes
+                        .iter()
+                        .map(|v| v.report())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    return Ok(format!("{host} · sampel {}s lalu\n{rows}", now() - s.at));
+                }
+                Action::Disk
+            }
             ["/network"] => Action::Network,
             ["/services"] => {
                 if app.cfg.id.is_some() && app.cfg.services.enabled {
-                    let rows=app.cfg.services.allowed.iter().filter(|s|s.len()<=55).take(24).map(|name|vec![
+                    let rows=app.cfg.services.allowed.iter().filter(|s|s.len()<=47).take(24).map(|name|vec![
                         json!({"text":name,"callback_data":format!("/service {name}")}),
-                        json!({"text":"Restart","callback_data":format!("/restart {name}")})
+                        json!({"text":"Restart","callback_data":format!("/restart service {name}")})
                     ]).collect::<Vec<_>>();
                     if !rows.is_empty() {
                         self.api("sendMessage",json!({"chat_id":self.chat,"text":format!("Layanan · {host}"),"reply_markup":{"inline_keyboard":rows}})).await?;
@@ -362,25 +447,6 @@ impl Bot {
                 Action::Services
             }
             ["/service", name] if monrusy_services::valid(name) => Action::Status(name.to_string()),
-            ["/restart", name] if monrusy_services::valid(name) => {
-                if app.cfg.id.is_some() && app.cfg.services.check(name).is_err() {
-                    return Ok("Layanan tidak diizinkan".into());
-                }
-                let id = app
-                    .queue(admin, &host, Action::Restart(name.to_string()))
-                    .await?;
-                return self
-                    .menu(
-                        &format!(
-                            "Restart {name} di {host}? Layanan akan terputus. Berlaku 60 detik."
-                        ),
-                        &[&[
-                            ("Konfirmasi", &format!("/confirm {id}")),
-                            ("Batal", &format!("/cancel {id}")),
-                        ]],
-                    )
-                    .await;
-            }
             ["/rules"] | ["/rules", _, _] | ["/mute", _] | ["/unmute"] => {
                 return app.settings(admin, &host, &args).await;
             }
@@ -428,13 +494,14 @@ impl Bot {
             _ => {
                 return Ok(concat!(
                     "/start /servers /select ID /status /alerts /history /incidents ",
-                    "/settings /services /service NAMA /restart NAMA /analyze ID /ask pertanyaan"
+                    "/settings /services /service NAMA /restart NAMA /analyze ID /ask pertanyaan ",
+                    "/containers /logs NAMA /restart container NAMA /restart service NAMA"
                 )
                 .into());
             }
         };
         let service_list = matches!(&action, Action::Services);
-        app.queue(admin, &host, action).await?;
+        app.queue(origin, &host, action).await?;
         if service_list {
             return Ok(format!("{host} · /service NAMA · /restart NAMA"));
         }
@@ -594,5 +661,71 @@ async fn menu_and_private_confirmation() -> Result<()> {
     assert!(bot.handle(42, cb).await?.contains("dijadwalkan"));
     assert!(bot.handle(42, cb).await?.contains("tidak berlaku"));
     assert!(matches!(bot.app.take("node0").await?.unwrap().action,Action::Restart(n) if n=="demo"));
+    Ok(())
+}
+
+/// Pastikan log dari grup hanya dikirim ke admin peminta dan tidak masuk audit.
+#[tokio::test]
+async fn private_container_logs() -> Result<()> {
+    let mut app = crate::tests::fixture().await;
+    let cfg = &mut Arc::get_mut(&mut app).unwrap().cfg;
+    cfg.id = Some("node0".into());
+    cfg.telegram = Some(Telegram {
+        enabled: true,
+        admin_ids: vec![42],
+        chat_id: Some(-900),
+        token_env: None,
+    });
+    cfg.docker.enabled = true;
+    cfg.docker.logs_allowed.push("web".into());
+    let mut m = crate::tests::metrics();
+    m.containers = Some(vec![crate::tests::web_container()]);
+    app.record(&m, now()).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let bot = Bot {
+        app,
+        chat: -900,
+        base: format!("http://{}", listener.local_addr()?),
+        client: reqwest::Client::new(),
+    };
+    let (send, mut recv) = tokio::sync::mpsc::channel(1);
+    let mock = Router::new().route(
+        "/sendMessage",
+        post(move |Json(payload): Json<Value>| async move {
+            send.send(payload).await.unwrap();
+            Json(json!({"ok":true}))
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    assert!(
+        bot.handle(42, "/containers")
+            .await?
+            .contains("web · running")
+    );
+    assert!(
+        bot.handle(42, "/restart web")
+            .await?
+            .contains("tidak diizinkan")
+    );
+    assert!(bot.handle(42, "/logs web").await?.contains("pribadi"));
+    let task = bot.app.take("node0").await?.unwrap();
+    assert!(matches!(task.action, Action::ContainerLogs { .. }));
+    bot.app
+        .finish(
+            "node0",
+            Report {
+                id: task.id,
+                result: "sensitive-line".into(),
+            },
+        )
+        .await?;
+    assert!(!bot.handle(42, "/audit").await?.contains("sensitive-line"));
+    assert!(bot.notify().await?);
+    let msg = recv.recv().await.unwrap();
+    assert_eq!(msg["chat_id"], 42);
+    assert_eq!(msg["protect_content"], true);
+    assert_eq!(msg["link_preview_options"]["is_disabled"], true);
+    assert!(msg["text"].as_str().unwrap().contains("sensitive-line"));
+    assert!(!bot.notify().await?);
     Ok(())
 }

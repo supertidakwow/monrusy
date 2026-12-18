@@ -198,6 +198,8 @@ impl App {
             return Ok("Belum ada sampel".into());
         };
         s.metrics.id.clear();
+        s.metrics.volumes.clear();
+        s.metrics.containers = None;
         let prompt = format!(
             "Pertanyaan: {question}. Metrik terbaru: {}",
             serde_json::to_string(&s.metrics)?
@@ -254,7 +256,16 @@ impl App {
         let mut sample: serde_json::Value = serde_json::from_str(&snapshot)?;
         if let Some(fields) = sample.as_object_mut() {
             fields.remove("id");
+            fields.remove("volumes");
+            fields.remove("containers");
+            fields.remove("container_batch");
         }
+        // Hindari menyertakan nama container dalam permintaan ke provider.
+        let kind = if kind.starts_with("Docker ") {
+            kind.split(": ").next().unwrap_or("Docker")
+        } else {
+            &kind
+        };
         let prompt = format!(
             "Insiden {kind}. Persentase CPU, RAM, disk, uptime dalam detik dan trafik byte/detik. {sample}"
         );

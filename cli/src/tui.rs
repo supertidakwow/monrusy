@@ -150,6 +150,17 @@ impl Ui {
         self.readings.iter().filter(|item| item.anomalous()).count()
     }
 
+    /// Ambil inventaris terakhir dari mesin terpilih.
+    pub(crate) fn containers(&self) -> Option<&[monrusy_common::ContainerSnapshot]> {
+        self.data.samples.last()?.metrics.containers.as_deref()
+    }
+
+    /// Batasi pilihan saat inventaris menyusut.
+    fn last_container(&self) -> usize {
+        self.containers()
+            .map_or(0, |items| items.len().saturating_sub(1))
+    }
+
     /// Navigasi khusus panel monitor.
     fn monitor_key(&mut self, k: KeyEvent) -> bool {
         use KeyCode::*;
@@ -164,9 +175,10 @@ impl Ui {
                 };
             }
             Char('?') => self.help = true,
-            Tab => self.page = (page + 1) % 5,
-            BackTab => self.page = (page + 4) % 5,
-            Char(c @ '1'..='5') => self.page = c as usize - '1' as usize,
+            Tab => self.page = (page + 1) % 7,
+            BackTab => self.page = (page + 6) % 7,
+            Char(c @ '1'..='7') => self.page = c as usize - '1' as usize,
+            End if page == 6 => self.offset = self.last_container(),
             Up | Char('k') => self.offset = self.offset.saturating_sub(1),
             Left if page == 4 => self.log_column = self.log_column.saturating_sub(12),
             Right if page == 4 => self.log_column = (self.log_column + 12).min(4096),
@@ -182,6 +194,12 @@ impl Ui {
                     2 if !self.local => self.data.incidents.len(),
                     3 => self.spikes.len(),
                     4 => self.logs.visible().count(),
+                    5 => self
+                        .data
+                        .samples
+                        .last()
+                        .map_or(0, |s| s.metrics.volumes.len()),
+                    6 => self.containers().map_or(0, <[_]>::len),
                     _ => 0,
                 };
                 self.offset = (self.offset + 1).min(n.saturating_sub(1));
@@ -211,10 +229,16 @@ pub async fn run(source: ViewSource, path: &str) -> Result<()> {
 
 /// Perbarui metrik tiap detik dan gambar ulang saat data atau input berubah.
 async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource, path: &str) -> Result<()> {
+    let standalone = matches!(&source, ViewSource::Archive(db) if db.standalone);
+    let settings = crate::logs::load(std::path::Path::new(path), standalone)?;
     let (mut ui, mut live) = match &source {
         ViewSource::Local(id) => (
             Ui::new("LOCAL", id.clone(), true),
-            Some(monrusy_agent::collect(id.clone(), 1)),
+            Some(monrusy_agent::collect_with_docker(
+                id.clone(),
+                1,
+                settings.docker,
+            )),
         ),
         ViewSource::Archive(db) => (
             Ui::new(
@@ -229,9 +253,8 @@ async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource, path: &s
             None,
         ),
     };
-    let (logs, sigma, gap) =
-        crate::logs::load(std::path::Path::new(path), ui.mode == "STANDALONE")?;
-    ui.logs = logs;
+    let mut trends = monrusy_server::DiskTrends::default();
+    ui.logs = settings.logs;
     let mut log_task: Option<tokio::task::JoinHandle<crate::logs::Logs>> = None;
     let mut log_refresh = Instant::now();
     ui.chat.notice = "Set enabled = true under [ai] to enable chat.".into();
@@ -279,12 +302,14 @@ async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource, path: &s
         }
         if Instant::now() >= refresh {
             if let (Some(rx), ViewSource::Local(_)) = (&mut live, &source) {
-                while let Ok(metrics) = rx.try_recv() {
+                while let Ok(mut metrics) = rx.try_recv() {
+                    let at = now();
+                    trends.observe(&mut metrics.volumes, at, settings.days);
                     let samples = &mut ui.data.samples;
                     if samples.len() == 120 {
                         samples.remove(0);
                     }
-                    samples.push(Sample { at: now(), metrics });
+                    samples.push(Sample { at, metrics });
                     ui.data.online = true;
                 }
             } else if let ViewSource::Archive(db) = &source {
@@ -296,7 +321,10 @@ async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource, path: &s
                     Err(_) => ui.error = true,
                 }
             }
-            ui.detect(sigma, gap);
+            if ui.page == 6 {
+                ui.offset = ui.offset.min(ui.last_container());
+            }
+            ui.detect(settings.sigma, settings.gap);
             refresh = Instant::now() + Duration::from_secs(1);
             dirty = true;
         }
@@ -402,6 +430,8 @@ mod tests {
                     cpu: (n * 3 % 80) as f64,
                     ram: 61.3,
                     disk: Some(40.),
+                    volumes: vec![],
+                    containers: None,
                     bytes_sec: (n % 19 * 43210) as u64,
                     uptime: 8500,
                 },
@@ -441,7 +471,7 @@ mod tests {
                 && full.contains("vps-01")
         );
         for (w, h) in [(1, 1), (47, 17), (48, 18), (72, 23), (80, 24), (120, 40)] {
-            for i in 0..5 {
+            for i in 0..7 {
                 ui.page = i;
                 render(&ui, w, h);
             }
@@ -577,7 +607,11 @@ mod tests {
         ui.detect(3., 60);
         for (w, h) in [(48, 18), (80, 24), (96, 28), (128, 32)] {
             let screen = render(&ui, w, h);
-            assert!(screen.contains("4 Anomalies (2)") && screen.contains("5 Logs"));
+            assert!(
+                (screen.contains("4 Anomalies (2)") || screen.contains("4 Anom(2)"))
+                    && screen.contains("5 Logs")
+                    && screen.contains("6 Disk")
+            );
         }
         ui.data.online = false;
         assert!(!render(&ui, 80, 24).contains("Anomalies ("));
@@ -606,8 +640,151 @@ mod tests {
         ui.key(key(KeyCode::Tab));
         ui.error = true;
         assert!(render(&ui, 80, 24).contains("[logs]"));
+        ui.error = false;
+        ui.key(key(KeyCode::Tab));
+        assert!(render(&ui, 80, 24).contains("Highest disk usage"));
+        ui.key(key(KeyCode::Tab));
+        assert!(render(&ui, 80, 24).contains("Docker data unavailable"));
         ui.key(key(KeyCode::Tab));
         assert_eq!(ui.page, 0);
+        ui.key(key(KeyCode::BackTab));
+        assert_eq!(ui.page, 6);
+    }
+
+    /// Semua status bisa dipilih, termasuk saat daftar melebihi tinggi layar.
+    #[test]
+    fn container_inventory() {
+        use monrusy_common::{ContainerSnapshot, ContainerStats};
+        let mut ui = populated();
+        let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        ui.key(key(KeyCode::Char('7')));
+        ui.data.samples.last_mut().unwrap().metrics.containers = Some(vec![]);
+        assert!(render(&ui, 48, 18).contains("No containers"));
+        let mut items: Vec<_> = [
+            "running",
+            "exited",
+            "paused",
+            "created",
+            "restarting",
+            "dead",
+            "removing",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, status)| ContainerSnapshot {
+            id: format!("id{i}"),
+            name: format!("worker-{i}"),
+            status: status.into(),
+            restart_count: Some(4),
+            uptime: (i == 0).then_some(5),
+            exit_code: (i == 1).then_some(137),
+            stats: None,
+        })
+        .collect();
+        items[0].stats = Some(ContainerStats {
+            cpu: Some(125.5),
+            memory_bytes: Some(1048576),
+            memory_limit: None,
+            rx_bytes: Some(1024),
+            tx_bytes: Some(0),
+        });
+        let mut old = items[0].clone();
+        old.uptime = Some(120);
+        let last = ui.data.samples.len() - 1;
+        ui.data.samples[last - 1].metrics.containers = Some(vec![old]);
+        items.reverse();
+        ui.data.samples[last].metrics.containers = Some(items);
+        let tiny = render(&ui, 48, 18);
+        for label in [
+            "7 Containers",
+            "1 running · 7 total",
+            "↻ running",
+            "125.5%",
+            "1.0MiB",
+            "exit 137",
+            "RX 1.0KiB",
+            "Restarts 4",
+        ] {
+            assert!(tiny.contains(label), "{label} missing in {tiny}");
+        }
+        for i in 0..7 {
+            assert!(render(&ui, 48, 18).contains(&format!("› worker-{i}")));
+            ui.key(key(KeyCode::Down));
+        }
+        ui.key(key(KeyCode::Home));
+        assert_eq!(ui.offset, 0);
+        ui.key(key(KeyCode::End));
+        assert_eq!(ui.offset, 6);
+        ui.solo = true;
+        let wide = render(&ui, 120, 30);
+        for label in [
+            "RESTARTS",
+            "paused",
+            "created",
+            "restarting",
+            "dead",
+            "removing",
+        ] {
+            assert!(wide.contains(label));
+        }
+        ui.data.samples[last].at = now() - 61;
+        ui.data.samples[last - 1].at = now() - 62;
+        assert!(!render(&ui, 120, 30).contains("↻ running"));
+        ui.data.samples[last].at = now();
+        ui.data.samples[last - 1]
+            .metrics
+            .containers
+            .as_mut()
+            .unwrap()[0]
+            .id = "different".into();
+        assert!(!render(&ui, 120, 30).contains("↻ running"));
+    }
+
+    /// Uji pemilihan tab, rincian volume dan gulir pada terminal sempit.
+    #[test]
+    fn volume_details() {
+        let mut ui = populated();
+        let m = &mut ui.data.samples.last_mut().unwrap().metrics;
+        m.disk = Some(90.);
+        m.volumes = [r"D:\", r"C:\", "/", "/home", "/srv/data", "/mnt/backup"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, path)| monrusy_common::Volume {
+                forecast: None,
+                mount: path.into(),
+                total: 100 << 30,
+                free: (10 + i as u64) << 30,
+            })
+            .collect();
+        let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        m.volumes[0].forecast = Some(monrusy_common::Forecast {
+            seconds: Some(5 * 86400),
+            bytes_per_day: 2 << 30,
+            warning: true,
+            learning: false,
+        });
+        assert!(render(&ui, 96, 28).contains("Disk full in ~5d"));
+        ui.key(key(KeyCode::Char('6')));
+        let screen = render(&ui, 48, 18);
+        assert!(
+            screen.contains(r"D:\") && screen.contains("90.0%") && screen.contains("10.0GiB free")
+        );
+        assert!(screen.contains("Full in ~5d · +2.0GiB/day"));
+        assert!(!screen.contains("/mnt/backup"));
+        for _ in 0..4 {
+            ui.key(key(KeyCode::Down));
+        }
+        assert!(render(&ui, 48, 18).contains("/mnt/backup"));
+        let text = crate::commands::report("/disk", ui.data.samples.last());
+        assert!(text.contains(r"C:\") && text.contains("/srv/data"));
+        ui.data
+            .samples
+            .last_mut()
+            .unwrap()
+            .metrics
+            .volumes
+            .truncate(1);
+        assert!(render(&ui, 48, 18).contains(r"D:\"));
     }
 
     /// Uji perpindahan tab, gulir, bantuan, dan galat SQLite.

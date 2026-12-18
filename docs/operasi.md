@@ -21,8 +21,26 @@ TUI membaca SQLite tanpa menulis data. Pemantauan tidak menjalankan bot, membuka
 - **History** memuat hingga 120 sampel terbaru.
 - **Processes** tersedia dalam mode lokal dan menampilkan delapan proses teratas menurut CPU. Dengan `--local` atau konfigurasi connect, TUI mengambil sampel lokal tiap detik dan hanya menyimpannya selama sesi.
 - **Incidents** menggantikan Processes untuk konfigurasi standalone dan gateway. TUI membaca SQLite setiap detik dan mendahulukan insiden aktif. Frekuensi pengumpulan tetap mengikuti konfigurasi layanan.
+- **Disks** (`6`) menampilkan volume terpasang yang kapasitasnya terbaca oleh agen. Satu disk fisik bisa memiliki beberapa volume. Tekan `F3` untuk memperlebar panel atau ketik `/disk` untuk membaca path lengkap. Dashboard web menampilkan volume mesin yang dipilih.
+- **Containers** (`7`) mengurutkan semua container dari sampel terakhir berdasarkan nama. Gunakan **↑ ↓** untuk memilih, **Home** dan **End** untuk menuju awal dan akhir daftar. Tanda kuning `↻` muncul selama 60 detik setelah restart terdeteksi untuk ID yang sama. Kode keluar selain nol ditampilkan merah. Tanda `—` berarti metrik belum tersedia. RX dan TX menunjukkan jumlah byte, bukan laju per detik.
 
-Gunakan **Tab** atau **1–5** untuk berpindah halaman, **← →** untuk memilih mesin gateway, **↑ ↓** untuk menggulir, **Home** untuk kembali ke data terbaru, **?** untuk bantuan dan **q** untuk keluar. Gunakan terminal UTF-8 dengan dukungan warna 24-bit, disarankan 80×24 atau lebih besar. Tampilan ringkas tersedia mulai 48×18.
+Gunakan **Tab** atau **1–7** untuk berpindah halaman, **← →** untuk memilih mesin gateway, **↑ ↓** untuk menggulir, **Home** untuk kembali ke data terbaru, **?** untuk bantuan dan **q** untuk keluar. Gunakan terminal UTF-8 dengan dukungan warna 24-bit, disarankan 80×24 atau lebih besar. Tampilan ringkas tersedia mulai 48×18.
+
+### Proyeksi disk penuh
+
+Atur jangka peringatan pada layanan standalone atau gateway. Nilai bawaan 7 hari. Gunakan 1–365 hari atau `0` untuk mematikan peringatan awal sambil tetap menghitung proyeksi. Ambang persentase bekerja secara terpisah.
+
+```toml
+[rules]
+disk = 85
+disk_forecast_days = 7
+```
+
+- Monrusy menyimpan satu titik per jam untuk tiap mesin dan mount selama maksimal 48 jam. Perhitungan dimulai setelah tujuh titik, paling cepat enam jam sejak sampel volume pertama. SQLite menyimpan tren saat layanan dimulai ulang. Mode `--local` menyimpannya selama sesi.
+- Regresi linier mengukur penurunan ruang bebas terhadap waktu. Estimasi muncul bila R² minimal 0,8 dan penggunaan naik di kedua bagian rentang serta dalam tiga interval terakhir. Durasi tersisa sama dengan ruang bebas terbaru dibagi laju pertumbuhan. Angka ini mengasumsikan tren berlanjut.
+- Volume yang hilang, berubah kapasitas, atau melewati jeda lebih dari dua jam sejak titik terakhir memulai pengamatan baru. Data lama tanpa rincian volume tetap terbaca.
+- Overview menyorot estimasi terdekat dalam batas peringatan. Tekan `6` untuk rincian atau gunakan `/disk` untuk melihat sampel terakhir beserta usianya. Dashboard web juga menampilkan proyeksi.
+- Layanan mencatat peringatan dan mengantrekannya untuk Telegram jika mesin tidak sedang di-mute. Pesan dikirim sekali per volume saat memasuki batas. Pada evaluasi per jam, peringatan dapat aktif lagi bila tren hilang atau estimasi melewati 125% batas. Proyeksi tidak membuka insiden ambang disk.
 
 ### Anomali dan log lokal
 
@@ -111,6 +129,60 @@ Untuk grup privat, isi juga `chat_id` numerik grup serta daftar ID admin. Pesan 
 
 Pengaturan dari Telegram tersimpan di SQLite, mengesampingkan nilai TOML per mesin. Hasil tugas pemeriksaan dan restart dikirim lewat antrean. Bila Telegram gagal, monitoring terus berjalan dan pengiriman dicoba lagi. Pesan dapat terkirim ulang bila koneksi terputus saat pengiriman.
 
+## Docker dan keamanan socket
+
+Aktifkan Docker pada mesin standalone atau agen `connect`. Gateway membaca sampel dari agen dan tidak memerlukan akses ke socket Docker. Untuk build dari repositori, jalankan `cargo build --release --locked -p monrusy --features docker`. Gunakan binary hasil build di `target/release/` untuk pemeriksaan dan layanan.
+
+**Akses ke socket Docker dengan daemon yang berjalan sebagai root praktis setara akses root pada host.** Anggota grup `docker` dapat membuat container yang mengubah berkas host. Daftar izin Monrusy hanya membatasi perintah aplikasi. Akun yang menguasai socket tetap bisa mengakses API Docker secara langsung. Jangan membuka socket ke jaringan atau memberi semua pengguna izin tulis lewat `chmod 666`.
+
+### Izin Linux
+
+Cek pemilik dan grup dengan `ls -l /var/run/docker.sock`. Jika socket dimiliki grup `docker`, tambahkan hanya akun layanan tepercaya. Contoh ini memakai akun tetap bernama `monrusy` yang sudah ada.
+
+```sh
+getent group docker || sudo groupadd docker
+sudo usermod -aG docker monrusy
+id monrusy
+```
+
+Mulai sesi baru atau restart layanan agar keanggotaan grup berlaku. Untuk [unit systemd bawaan](../deploy/monrusy.service) yang memakai `DynamicUser=yes`, gunakan `sudo systemctl edit monrusy` dan tambahkan pengaturan berikut sebagai pengganti langkah `usermod`.
+
+```ini
+[Service]
+SupplementaryGroups=docker
+```
+
+Jalankan `sudo systemctl restart monrusy`. Untuk Docker rootless, gunakan akun pemilik daemon dan arahkan `socket_path` ke socket pengguna, misalnya `/run/user/1000/docker.sock`. Sesuaikan UID. Di Windows, pastikan akun proses boleh membuka named pipe Docker Engine.
+
+### Konfigurasi dan pemeriksaan
+
+Edit bagian yang sudah ada di `monrusy.toml` atau konfigurasi agen. Kedua daftar izin boleh dibiarkan kosong untuk pemantauan saja.
+
+```toml
+[docker]
+enabled = true
+# socket_path = "/var/run/docker.sock"
+logs_allowed = ["web", "worker"]
+restart_allowed = ["worker"]
+```
+
+Jalankan `monrusy doctor monrusy.toml` dengan akun, grup, dan variabel lingkungan yang dipakai layanan. Untuk agen, ganti nama file sesuai konfigurasi dan sediakan `MONRUSY_TOKEN` atau `MONRUSY_TOKEN_FILE`. Pemeriksaan menghubungi daemon dan meminta daftar container tanpa membaca log atau melakukan restart. Keberhasilan pemeriksaan tidak menjamin izin untuk operasi lainnya.
+
+Jika Docker aktif tetapi fitur build tidak tersedia, socket tidak terjangkau, atau API menolak permintaan, `doctor` mengembalikan kode keluar gagal. Periksa pesan kesalahan, status daemon, jalur socket, dan izin akun. Saat `start`, kegagalan koneksi Docker hanya menonaktifkan kolektor Docker dan pemantauan host tetap berjalan. Setelah memperbaiki akses, mulai ulang Monrusy.
+
+### Perintah Docker di Telegram
+
+Gunakan admin yang terdaftar di konfigurasi bot. Pada gateway, pilih mesin dengan `/select node01` terlebih dahulu. Nama container harus cocok persis dengan daftar izin lokal pada mesin tujuan.
+
+| Perintah | Fungsi |
+| --- | --- |
+| `/containers` | Tampilkan daftar dari sampel terakhir, status, jumlah restart, dan kode keluar jika tersedia. |
+| `/logs worker` | Ambil hingga 50 baris terakhir dari container di `logs_allowed`. Hasil dibatasi panjangnya dan dikirim ke chat pribadi admin peminta. |
+| `/restart worker` | Minta restart container di `restart_allowed`. Hanya admin peminta yang bisa mengonfirmasi dalam 60 detik. |
+| `/restart container worker` · `/restart service worker` | Pilih target secara eksplisit jika nama container dan layanan sama. |
+
+Buka chat pribadi dengan bot sebelum meminta log. Log dapat memuat token atau data sensitif dan akan melewati Telegram. Izinkan hanya container yang aman dibaca lewat kanal tersebut. Restart terikat pada mesin dan ID container saat permintaan dibuat. Jika container dibuat ulang, periksa `/containers` dan ajukan permintaan baru.
+
 ## Restart layanan
 
 Aktifkan secara eksplisit pada mesin standalone atau agen connect. Hanya izinkan nama unit systemd atau nama internal Windows Service yang dikelola administrator tepercaya.
@@ -187,8 +259,14 @@ Semua rute di bawah memakai prefiks `/api/v1`. Waktu berupa Unix detik. Gunakan 
 | POST /incidents/{id}/analyze | Sertakan header `X-Monrusy: 1`, hasil JSON dengan field `analysis`, 404 jika ID tidak ada, 503 jika model gagal |
 
 ```json
-{"id":"node01","os":"linux","cpu":34.2,"ram":58.5,"disk":77.0,"bytes_sec":10240,"uptime":300}
+{"id":"node01","os":"linux","cpu":34.2,"ram":58.5,"disk":77.0,"volumes":[{"mount":"/data","total":100000000000,"free":23000000000},{"mount":"/","total":50000000000,"free":30000000000}],"bytes_sec":10240,"uptime":300}
 ```
+
+Field `volumes` bersifat opsional agar sampel lama tetap terbaca. Setiap entri memuat `mount` serta `total` dan `free` dalam byte. Nilai `disk` harus sesuai dengan persentase tertinggi dari semua volume. Jika tidak ada volume terukur, agen mengirim `disk: null`. Perbarui agen dan gateway untuk melihat rincian baru.
+
+Layanan menghitung ulang `volumes[].forecast` saat menerima sampel. Hasil API menyertakan `learning`, `bytes_per_day`, `seconds` (durasi tersisa saat sampel diambil atau `null`) dan `warning`.
+
+Nama mount tersimpan di SQLite dan ikut terkirim ke gateway jika dipakai. Monrusy menghapus daftar volume dari metrik sebelum meminta analisis AI. Perintah `/disk` berjalan tanpa AI.
 
 Endpoint tambahan menggunakan Bearer token agen terikat ID mesin.
 

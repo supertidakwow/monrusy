@@ -207,7 +207,7 @@ pub async fn cli() -> Result<()> {
         Some("start") => start(path).await?,
         Some(op @ ("doctor" | "status")) => match parse(&std::fs::read_to_string(path)?)? {
             Mode::Node(node) if op == "status" => monrusy_agent::status(&node).await?,
-            Mode::Node(node) => monrusy_agent::diagnose(&node)?,
+            Mode::Node(node) => monrusy_agent::diagnose(&node).await?,
             Mode::Monitor(cfg) if op == "doctor" => launch(*cfg, true).await?,
             Mode::Monitor(cfg) => {
                 let db = store::open(&cfg.database).await?;
@@ -398,6 +398,8 @@ impl TerminalAi {
         let mut metrics = serde_json::to_value(&sample.metrics)?;
         if let Some(fields) = metrics.as_object_mut() {
             fields.remove("id");
+            fields.remove("volumes");
+            fields.remove("containers");
         }
         let prompt = json!({
             "history": &history[history.len().saturating_sub(3)..],

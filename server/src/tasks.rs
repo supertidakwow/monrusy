@@ -1,6 +1,7 @@
 //! Antrean tugas dengan konfirmasi admin dan pengambilan atomik.
 
 use super::*;
+use crate::management::Origin;
 use sqlx::SqliteConnection;
 
 /// Catat pelaku, mesin, dan tindakan dalam transaksi terkait.
@@ -56,8 +57,14 @@ pub async fn result(
 }
 impl App {
     /// Tahan permintaan restart hingga disetujui. Tugas baca langsung siap.
-    pub async fn queue(&self, admin: i64, host: &str, action: Action) -> Result<String> {
-        let pending = matches!(action, Action::Restart(_));
+    pub(super) async fn queue(
+        &self,
+        origin: Origin<'_>,
+        host: &str,
+        action: Action,
+    ) -> Result<String> {
+        let admin = origin.admin;
+        let pending = action.requires_confirmation();
         let json = serde_json::to_string(&action)?;
         let mut tx = self.db.begin().await?;
         let id: String = sqlx::query_scalar(
@@ -70,22 +77,41 @@ impl App {
         .bind(if pending { "pending" } else { "ready" })
         .fetch_one(&mut *tx)
         .await?;
-        audit(&mut tx, admin, host, &format!("request {json}")).await?;
+        sqlx::query("INSERT INTO task_routes(task,channel,expires) VALUES(?,?,?)")
+            .bind(&id)
+            .bind(origin.channel)
+            .bind(now() + 300)
+            .execute(&mut *tx)
+            .await?;
+        audit(
+            &mut tx,
+            admin,
+            host,
+            &format!("request {} {json}", origin.channel),
+        )
+        .await?;
         tx.commit().await?;
         Ok(id)
     }
     /// Gunakan keputusan admin peminta sekali sebelum batas 60 detik.
-    pub async fn confirm(&self, admin: i64, id: &str, yes: bool) -> Result<Option<String>> {
+    pub(super) async fn confirm(
+        &self,
+        origin: Origin<'_>,
+        id: &str,
+        yes: bool,
+    ) -> Result<Option<String>> {
+        let admin = origin.admin;
         let mut tx = self.db.begin().await?;
         let host: Option<String> = sqlx::query_scalar(
             "UPDATE tasks SET state=?,expires=?
- WHERE id=? AND admin=? AND state='pending' AND expires>? RETURNING host",
+ WHERE id=? AND admin=? AND state='pending' AND expires>? AND id IN (SELECT task FROM task_routes WHERE channel=?) RETURNING host",
         )
         .bind(if yes { "ready" } else { "cancelled" })
         .bind(now() + 60)
         .bind(id)
         .bind(admin)
         .bind(now())
+        .bind(origin.channel)
         .fetch_optional(&mut *tx)
         .await?;
         if let Some(h) = &host {
@@ -122,7 +148,7 @@ impl App {
         })
         .transpose()
     }
-    /// Terima hasil sekali, catat audit, lalu antrekan pesan untuk Telegram.
+    /// Terima hasil sekali dan kirim hanya ke channel peminta.
     pub async fn finish(&self, host: &str, report: Report) -> Result<bool> {
         let mut tx = self.db.begin().await?;
         let owner: Option<(i64, String)> = sqlx::query_as(
@@ -137,32 +163,63 @@ impl App {
         let Some((admin, action)) = owner else {
             return Ok(false);
         };
+        let requested: Action = serde_json::from_str(&action)?;
+        let private = matches!(requested, Action::ContainerLogs { .. });
+        let summary = if private {
+            "[log privat]".into()
+        } else {
+            report.result.chars().take(120).collect::<String>()
+        };
         audit(
             &mut tx,
             admin,
             host,
-            &format!(
-                "result {action} · {}",
-                report.result.chars().take(120).collect::<String>()
-            ),
+            &format!("result {action} · {summary}"),
         )
         .await?;
-        sqlx::query("INSERT INTO notifications VALUES(?,?)")
-            .bind(format!("{host} · {action}\n{}", report.result))
-            .bind(now())
-            .execute(&mut *tx)
-            .await?;
+        let title = match requested.container() {
+            Some((name, _)) => format!("Docker {name}"),
+            None => action,
+        };
+        let message = format!("{host} · {title}\n{}", report.result);
+        let routed = route_reply(&mut tx, &report.id, &message, now()).await?;
+        // Tugas lama tanpa rute hanya boleh meneruskan hasil nonprivat.
+        if !routed && requested.container().is_none() {
+            sqlx::query("INSERT INTO notifications VALUES(?,?)")
+                .bind(message)
+                .bind(now())
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await?;
         Ok(true)
     }
     /// Kerjakan antrean standalone dengan izin mesin setempat.
     pub async fn local_worker(&self, host: &str) -> Result<()> {
         while let Some(t) = self.take(host).await? {
-            let result = monrusy_agent::execute(&t.action, &self.cfg.services).await;
+            let result =
+                monrusy_agent::execute_configured(&t.action, &self.cfg.services, &self.cfg.docker)
+                    .await;
             self.finish(host, Report { id: t.id, result }).await?;
         }
         Ok(())
     }
+}
+
+/// Simpan balasan sementara sampai dikirim atau kedaluwarsa.
+pub(super) async fn route_reply(
+    db: &mut SqliteConnection,
+    task: &str,
+    text: &str,
+    at: i64,
+) -> Result<bool> {
+    let changed = sqlx::query("UPDATE task_routes SET reply=?, expires=? WHERE task=?")
+        .bind(text)
+        .bind(at + 300)
+        .bind(task)
+        .execute(db)
+        .await?;
+    Ok(changed.rows_affected() > 0)
 }
 
 /// Laporkan heartbeat hanya kepada agen pemilik token.

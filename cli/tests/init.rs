@@ -42,6 +42,12 @@ fn wizard_creates_all_modes_and_preserves_existing_config() {
         );
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains(&format!("mode = \"{mode}\"")));
+        let cfg: toml::Table = toml::from_str(&text).unwrap();
+        if mode == "gateway" {
+            assert!(!cfg.contains_key("docker"));
+        } else {
+            assert_eq!(cfg["docker"]["enabled"].as_bool(), Some(false));
+        }
         assert!(!init().status.success());
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
         fs::remove_file(path).unwrap();

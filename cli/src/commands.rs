@@ -9,7 +9,7 @@ pub const BUILTINS: &[(&str, &str)] = &[
     ("/status", "Server summary"),
     ("/cpu", "CPU usage"),
     ("/ram", "Memory usage"),
-    ("/disk", "Disk usage"),
+    ("/disk", "All volumes"),
     ("/traffic", "Network traffic"),
     ("/uptime", "System uptime"),
     ("/model", "AI provider"),
@@ -84,6 +84,12 @@ pub fn report(command: &str, sample: Option<&Sample>) -> String {
     let result = match command {
         "/cpu" => format!("CPU usage {cpu}"),
         "/ram" => format!("RAM usage {ram}"),
+        "/disk" if !m.volumes.is_empty() => m
+            .volumes
+            .iter()
+            .map(|v| v.report())
+            .collect::<Vec<_>>()
+            .join("\n"),
         "/disk" if m.disk.is_none() => "Disk data unavailable.".into(),
         "/disk" => format!("Disk usage {disk}"),
         "/traffic" => format!("Network traffic {traffic}"),

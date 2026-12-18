@@ -18,11 +18,14 @@ struct Options {
     rules: Limits,
     #[serde(default)]
     monitoring: Interval,
+    #[serde(default)]
+    docker: monrusy_agent::DockerConfig,
 }
 /// Parameter yang juga dipakai layanan saat mengevaluasi anomali.
 #[derive(Default, Deserialize)]
 struct Limits {
     sigma: Option<f64>,
+    disk_forecast_days: Option<u16>,
     offline_seconds: Option<i64>,
 }
 /// Interval kolektor standalone untuk mengenali jeda sampel.
@@ -31,8 +34,17 @@ struct Interval {
     interval_seconds: Option<i64>,
 }
 
+/// Pengaturan monitoring dan sumber log untuk sesi terminal.
+pub struct Settings {
+    pub logs: Logs,
+    pub sigma: f64,
+    pub gap: i64,
+    pub days: u16,
+    pub docker: monrusy_agent::DockerConfig,
+}
+
 /// Baca pengaturan TUI dan selesaikan jalur relatif dari lokasi TOML.
-pub fn load(path: &Path, standalone: bool) -> Result<(Logs, f64, i64)> {
+pub fn load(path: &Path, standalone: bool) -> Result<Settings> {
     let opts: Options = if path.try_exists()? {
         toml::from_str(&fs::read_to_string(path)?)?
     } else {
@@ -70,7 +82,15 @@ pub fn load(path: &Path, standalone: bool) -> Result<(Logs, f64, i64)> {
             ..Default::default()
         });
     }
-    Ok((logs, sigma, gap))
+    let days = opts.rules.disk_forecast_days.unwrap_or(7);
+    ensure!(days <= 365, "Invalid disk forecast window");
+    Ok(Settings {
+        logs,
+        sigma,
+        gap,
+        days,
+        docker: opts.docker,
+    })
 }
 
 /// Posisi terakhir dan potongan baris yang belum lengkap.
@@ -240,7 +260,7 @@ mod tests {
         fs::write(&path, "[logs]\napi='api.log'\nworker='worker.log'")?;
         let api = d.path().join("api.log");
         fs::write(&api, b"ready\r\npar")?;
-        let (mut logs, _, _) = load(&path, false)?;
+        let mut logs = load(&path, false)?.logs;
         logs.refresh();
         logs.refresh();
         assert_eq!(logs.rows.len(), 2);

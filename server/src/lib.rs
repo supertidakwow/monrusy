@@ -27,8 +27,15 @@ mod ai;
 /// Deteksi statistik bersama untuk layanan dan terminal.
 mod anomaly;
 pub use anomaly::{Detector, Reading};
+/// Aturan dan penyimpanan container Docker.
+mod containers;
 /// Halaman web privat untuk gateway.
 mod dashboard;
+/// Proyeksi ruang disk untuk layanan dan terminal lokal.
+mod forecast;
+pub use forecast::DiskTrends;
+/// Perintah lintas channel dan pengiriman hasil privat.
+mod management;
 /// Pembacaan konfigurasi dan pemilihan mode.
 mod runtime;
 /// Penyimpanan metrik dan evaluasi aturan.
@@ -51,6 +58,8 @@ struct Config {
     telegram: Option<Telegram>,
     #[serde(default)]
     monitoring: monrusy_agent::Monitoring,
+    #[serde(default)]
+    docker: monrusy_agent::DockerConfig,
     #[serde(default)]
     services: monrusy_services::Services,
     #[serde(default = "legacy_ai")]
@@ -251,10 +260,12 @@ async fn launch(mut cfg: Config, doctor: bool) -> Result<()> {
         format!("Basic {}", STANDARD.encode(format!("admin:{password}")))
     };
     let r = &cfg.rules;
+    containers::validate(&r.containers)?;
     ensure!(
         [r.cpu, r.ram, r.disk]
             .iter()
             .all(|x| (0.0..=100.).contains(x))
+            && r.disk_forecast_days <= 365
             && r.sigma.is_finite()
             && r.sigma > 0.
             && r.offline_seconds > 15
@@ -262,6 +273,13 @@ async fn launch(mut cfg: Config, doctor: bool) -> Result<()> {
             && r.ram_seconds >= 0,
         "invalid rules"
     );
+    if doctor {
+        if local.is_some() {
+            cfg.docker.diagnose().await?;
+        } else {
+            println!("Gateway · check Docker socket access on each agent");
+        }
+    }
     if local.is_some() {
         cfg.rules.offline_seconds = cfg.rules.offline_seconds.max(3 * m.interval_seconds as i64);
     }
@@ -305,7 +323,11 @@ async fn launch(mut cfg: Config, doctor: bool) -> Result<()> {
             }
         });
         eprintln!("Standalone · {id}");
-        let mut samples = monrusy_agent::collect(id, app.cfg.monitoring.interval_seconds);
+        let mut samples = monrusy_agent::collect_with_docker(
+            id,
+            app.cfg.monitoring.interval_seconds,
+            app.cfg.docker.clone(),
+        );
         while let Some(sample) = samples.recv().await {
             if let Err(e) = app.record(&sample, now()).await {
                 eprintln!("Sample: {e}")

@@ -2,6 +2,14 @@
 id = "node01"
 server = "http://127.0.0.1:8080"
 
+# Memerlukan fitur Cargo docker dan izin membaca socket.
+[docker]
+enabled = false
+# socket_path = "/var/run/docker.sock"
+# Nama persis, misalnya ["web"]. Akses log bisa mengungkap rahasia.
+logs_allowed = []
+restart_allowed = []
+
 # Opsional, buka tab Logs di komputer yang menjalankan TUI.
 # [logs]
 # api = 'logs/api.log'

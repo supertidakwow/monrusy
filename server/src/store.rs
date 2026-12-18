@@ -13,6 +13,8 @@ pub struct Rules {
     pub ram: f64,
     /// Ambang penggunaan volume terpadat dalam persen.
     pub disk: f64,
+    /// Batas hari menuju disk penuh, nol menonaktifkan peringatan.
+    pub disk_forecast_days: u16,
     /// Durasi minimum CPU tinggi dalam detik.
     pub cpu_seconds: i64,
     /// Durasi minimum RAM tinggi dalam detik.
@@ -21,6 +23,8 @@ pub struct Rules {
     pub offline_seconds: i64,
     /// Pengali simpangan baku untuk mendeteksi lonjakan metrik.
     pub sigma: f64,
+    /// Ambang Docker menurut nama container dan mesin opsional.
+    pub(super) containers: Vec<containers::ContainerRule>,
 }
 impl Default for Rules {
     /// Gunakan ambang awal sebelum menerapkan pengaturan per mesin.
@@ -29,10 +33,12 @@ impl Default for Rules {
             cpu: 90.,
             ram: 90.,
             disk: 85.,
+            disk_forecast_days: 7,
             cpu_seconds: 300,
             ram_seconds: 180,
             offline_seconds: 60,
             sigma: 3.,
+            containers: Vec::new(),
         }
     }
 }
@@ -44,6 +50,12 @@ struct Tracker {
     cpu: Option<i64>,
     /// Awal periode RAM tinggi dalam detik Unix.
     ram: Option<i64>,
+    /// Simpan tren per jam melampaui jeda heartbeat singkat.
+    #[serde(default)]
+    disks: DiskTrends,
+    /// Pertahankan status saat socket atau heartbeat terputus.
+    #[serde(default)]
+    inventory: containers::Inventory,
     /// Pertahankan kunci rates dari format tracker lama.
     #[serde(flatten)]
     detector: Detector,
@@ -67,6 +79,15 @@ pub async fn open(url: &str) -> Result<SqlitePool> {
         .execute(&db)
         .await?;
     Ok(db)
+}
+
+/// Hubungkan riwayat mesin dan container tanpa menggandakan daftar container.
+#[derive(Serialize, Deserialize)]
+struct Stored {
+    #[serde(flatten)]
+    metrics: Metrics,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    container_batch: Option<i64>,
 }
 
 /// Metrik beserta waktu penerimaan.
@@ -111,6 +132,19 @@ async fn transition(
     t: i64,
     data: &str,
 ) -> Result<()> {
+    transition_with_detail(c, id, kind, active, t, data, "").await
+}
+
+/// Pisahkan identitas insiden dari angka yang berubah pada setiap sampel.
+pub(super) async fn transition_with_detail(
+    c: &mut SqliteConnection,
+    id: &str,
+    kind: &str,
+    active: bool,
+    t: i64,
+    data: &str,
+    detail: &str,
+) -> Result<()> {
     let changed = if active {
         sqlx::query("INSERT OR IGNORE INTO incidents(host,kind,opened,snapshot) VALUES(?,?,?,?)")
             .bind(id)
@@ -135,13 +169,19 @@ async fn transition(
         } else {
             format!("{status} · {id} · {kind}")
         };
-        eprintln!("{msg}");
-        sqlx::query("INSERT INTO notifications(message,at) SELECT ?,? WHERE NOT EXISTS (SELECT 1 FROM settings WHERE host=? AND muted>?)")
+        notify(c, id, t, msg + detail).await?;
+    }
+    Ok(())
+}
+
+/// Terapkan mute yang sama untuk insiden dan peringatan kapasitas.
+pub(super) async fn notify(c: &mut SqliteConnection, id: &str, t: i64, msg: String) -> Result<()> {
+    eprintln!("{msg}");
+    sqlx::query("INSERT INTO notifications(message,at) SELECT ?,? WHERE NOT EXISTS (SELECT 1 FROM settings WHERE host=? AND muted>?)")
             .bind(msg)
             .bind(t).bind(id).bind(t)
             .execute(c)
             .await?;
-    }
     Ok(())
 }
 
@@ -169,10 +209,35 @@ impl App {
         }
         // Mulai ulang pelacakan setelah jeda sepanjang batas offline.
         let mut state: Tracker = match old {
-            Some((last, json)) if t - last < r.offline_seconds => serde_json::from_str(&json)?,
+            Some((last, json)) => {
+                let previous: Tracker = serde_json::from_str(&json)?;
+                if t - last < r.offline_seconds {
+                    previous
+                } else {
+                    Tracker {
+                        disks: previous.disks,
+                        inventory: previous.inventory,
+                        ..Default::default()
+                    }
+                }
+            }
             _ => Tracker::default(),
         };
-        let data = serde_json::to_string(m)?;
+        let mut sample = m.clone();
+        for alert in state
+            .disks
+            .observe(&mut sample.volumes, t, r.disk_forecast_days)
+        {
+            notify(&mut tx, &m.id, t, format!("WARNING · {} · {alert}", m.id)).await?;
+        }
+        let batch = state.inventory.record(&mut tx, m, t, &r.containers).await?;
+        // Cache mesin menyimpan sampel lengkap untuk permintaan status terbaru.
+        let latest = serde_json::to_string(&sample)?;
+        sample.containers = None;
+        let data = serde_json::to_string(&Stored {
+            metrics: sample,
+            container_batch: batch,
+        })?;
         let flags = [
             ("Offline", false),
             (
@@ -200,7 +265,7 @@ impl App {
         sqlx::query("INSERT OR REPLACE INTO hosts VALUES(?,?,?,?)")
             .bind(&m.id)
             .bind(t)
-            .bind(&data)
+            .bind(&latest)
             .bind(serde_json::to_string(&state)?)
             .execute(&mut *tx)
             .await?;
@@ -226,18 +291,28 @@ impl App {
                 transition(&mut tx, &id, "Offline", true, t, &data).await?;
             }
         }
-        let expired:Vec<String>=sqlx::query_scalar("UPDATE tasks SET state='expired' WHERE (state='ready' AND expires<=?) OR (state='claimed' AND expires+40<=?) RETURNING host").bind(t).bind(t).fetch_all(&mut *tx).await?;
-        for h in expired {
+        let expired:Vec<(String,String)>=sqlx::query_as("UPDATE tasks SET state='expired' WHERE (state='ready' AND expires<=?) OR (state='claimed' AND expires+40<=?) RETURNING id,host").bind(t).bind(t).fetch_all(&mut *tx).await?;
+        for (task, h) in expired {
+            let message = format!("{h} · waktu tugas habis, hasil belum diketahui");
+            if tasks::route_reply(&mut tx, &task, &message, t).await? {
+                continue;
+            }
             sqlx::query("INSERT INTO notifications VALUES(?,?)")
-                .bind(format!("{h} · waktu tugas habis, hasil belum diketahui"))
+                .bind(message)
                 .bind(t)
                 .execute(&mut *tx)
                 .await?;
         }
+        sqlx::query("DELETE FROM task_routes WHERE expires<=?")
+            .bind(t)
+            .execute(&mut *tx)
+            .await?;
         for query in [
             "DELETE FROM tasks WHERE expires<?",
             "DELETE FROM answers WHERE at<?",
             "DELETE FROM samples WHERE at<?",
+            "DELETE FROM container_stats WHERE at<?",
+            "DELETE FROM container_events WHERE at<?",
             "DELETE FROM notifications WHERE at<?",
         ] {
             sqlx::query(query)
@@ -267,22 +342,44 @@ impl App {
     }
     /// Ambil sampel terbaru sesuai batas lalu urutkan untuk grafik.
     pub async fn history(&self, id: &str, limit: i64) -> Result<Vec<Sample>> {
+        let mut tx = self.db.begin().await?;
         let rows: Vec<(i64, String)> = sqlx::query_as(
             "SELECT at,data FROM samples WHERE host=? ORDER BY at DESC,rowid DESC LIMIT ?",
         )
         .bind(id)
         .bind(limit)
-        .fetch_all(&self.db)
+        .fetch_all(&mut *tx)
         .await?;
-        rows.into_iter()
-            .rev()
-            .map(|(at, s)| {
-                Ok(Sample {
-                    at,
-                    metrics: serde_json::from_str(&s)?,
-                })
-            })
-            .collect()
+        let mut samples = Vec::with_capacity(rows.len());
+        let mut batches = HashMap::new();
+        for (at, s) in rows.into_iter().rev() {
+            let Stored {
+                mut metrics,
+                container_batch,
+            } = serde_json::from_str(&s)?;
+            if let Some(batch) = container_batch {
+                batches.insert(batch, samples.len());
+                metrics.containers = Some(Vec::new());
+            }
+            samples.push(Sample { at, metrics });
+        }
+        // Satu kueri tambahan untuk seluruh rentang. Arsip lama tidak memerlukan tabel baru.
+        if !batches.is_empty() {
+            let ids: Vec<_> = batches.keys().collect();
+            let rows:Vec<(i64,String)>=sqlx::query_as(
+                "SELECT batch,data FROM container_stats WHERE host=? AND batch IN (SELECT value FROM json_each(?)) ORDER BY batch,rowid"
+            ).bind(id).bind(serde_json::to_string(&ids)?).fetch_all(&mut *tx).await?;
+            for (batch, data) in rows {
+                let sample = &mut samples[batches[&batch]];
+                sample
+                    .metrics
+                    .containers
+                    .get_or_insert_default()
+                    .push(serde_json::from_str(&data)?);
+            }
+        }
+        tx.commit().await?;
+        Ok(samples)
     }
     /// Ambil hingga 500 insiden dengan insiden aktif lebih dulu.
     pub async fn incidents(&self) -> Result<Vec<Incident>> {

@@ -1,5 +1,7 @@
 //! Komponen tampilan Ratatui dengan latar bawaan terminal.
 
+mod containers;
+
 use crate::tui::Ui;
 use monrusy_common::now;
 use ratatui::{
@@ -561,6 +563,98 @@ fn logs(f: &mut Frame, r: Rect, ui: &Ui) {
     }
 }
 
+/// Tampilkan kapasitas tiap volume dari sampel mesin terpilih.
+fn disks(f: &mut Frame, r: Rect, ui: &Ui) {
+    use monrusy_common::Volume;
+    let Some(sample) = ui.data.samples.last() else {
+        line(f, r, 0, "Waiting for the first sample…", EDGE);
+        return;
+    };
+    let m = &sample.metrics;
+    let count = m.volumes.len();
+    if count == 0 {
+        if m.disk.is_some() {
+            line(
+                f,
+                r,
+                0,
+                format!("Highest disk usage  {}", percent(m.disk)),
+                GOLD,
+            );
+            line(f, r, 2, "No volume details in this sample.", INK);
+        } else {
+            line(f, r, 0, "Disk data unavailable.", EDGE);
+        }
+        return;
+    }
+    let visible = usize::from((r.height - 1) / 3);
+    let start = ui.offset.min(count.saturating_sub(1));
+    line(f, r, 0, "VOLUMES", GOLD);
+    right(
+        f,
+        r,
+        0,
+        format!("{}–{} of {count}", start + 1, (start + visible).min(count)),
+        EDGE,
+    );
+    for (i, v) in m.volumes.iter().skip(start).take(visible).enumerate() {
+        let y = 1 + 3 * i as u16;
+        let bars = (r.width / 3).min(24);
+        let width = r.width - bars - 9;
+        let name = Rect::new(r.x, r.y, width, r.height);
+        // Pertahankan akhir path agar mount dengan awalan sama bisa dibedakan.
+        let path = Line::raw(v.mount.as_str());
+        if path.width() > width as usize {
+            line(f, name, y, "…", EDGE);
+            f.render_widget(
+                path.right_aligned(),
+                Rect::new(r.x + 1, r.y + y, width - 1, 1),
+            );
+        } else {
+            line(f, name, y, &v.mount, INK);
+        }
+        let color = if i + start == 0 { PEACH } else { SAGE };
+        right(f, r, y, percent(Some(v.usage())), color);
+        let info = format!(
+            "{} used {} free {} total",
+            Volume::size(v.total.saturating_sub(v.free)),
+            Volume::size(v.free),
+            Volume::size(v.total)
+        );
+        let meter = Rect::new(r.x + width + 1, r.y, bars, r.height);
+        row(f, meter, y, pixel_meter(v.usage(), bars, color).to_vec());
+        line(f, r, y + 1, info, INK);
+        let warning = v.forecast.as_ref().is_some_and(|p| p.warning);
+        if ui.data.online {
+            line(
+                f,
+                r,
+                y + 2,
+                v.outlook(),
+                if warning || v.free == 0 { PINK } else { CYAN },
+            );
+        } else {
+            line(f, r, y + 2, "Offline · forecast paused", EDGE);
+        }
+    }
+}
+
+/// Utamakan volume dengan waktu tersisa paling singkat.
+fn urgent_disk(ui: &Ui) -> Option<&monrusy_common::Forecast> {
+    if !ui.data.online || ui.error {
+        return None;
+    }
+    ui.data
+        .samples
+        .last()?
+        .metrics
+        .volumes
+        .iter()
+        .filter_map(|v| v.forecast.as_ref())
+        .filter(|p| p.warning)
+        .min_by_key(|p| p.seconds)
+}
+
 /// Pertahankan tab monitor saat panel diperbesar atau disembunyikan.
 fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
     let w = r.width;
@@ -569,14 +663,18 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
     let mut underline = (0, 0);
     let mut x = 0;
     let active = ui.active_anomalies();
-    let compact = w < 62;
+    let compact = w < 88;
+    let split = w < 60;
+    let narrow = w < 80;
     let labels = if compact {
         [
             "Home",
             "Hist",
             if ui.local { "Proc" } else { "Inc" },
-            "Anomalies",
+            if narrow { "Anom" } else { "Anomalies" },
             "Logs",
+            "Disks",
+            "Containers",
         ]
     } else {
         [
@@ -585,11 +683,20 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
             if ui.local { "Processes" } else { "Incidents" },
             "Anomalies",
             "Logs",
+            "Disks",
+            "Containers",
         ]
     };
     for (i, label) in labels.iter().enumerate() {
-        let alert = i == 3 && active > 0;
-        let text = if alert {
+        if split && i == 4 {
+            row(f, r, 0, std::mem::take(&mut nav));
+            x = 0;
+        }
+        let anomaly = i == 3 && active > 0;
+        let alert = anomaly || (i == 5 && urgent_disk(ui).is_some());
+        let text = if anomaly && narrow {
+            format!("4 Anom({active})")
+        } else if anomaly {
             format!("4 Anomalies ({active})")
         } else {
             format!("{} {label}", i + 1)
@@ -616,9 +723,10 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
         nav.push(Span::raw(gap));
         x += width + gap.len() as u16;
     }
-    row(f, r, 0, nav);
+    let bar = u16::from(split);
+    row(f, r, bar, nav);
     let caption = match ui.page {
-        0 if compact => format!("{}/{}", ui.data.samples.len().min(ui.window), ui.window),
+        0 if w < 70 => format!("{}/{}", ui.data.samples.len().min(ui.window), ui.window),
         0 => format!(
             "{} / {} samples",
             ui.data.samples.len().min(ui.window),
@@ -627,27 +735,33 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
         1 => format!("{} samples", ui.data.samples.len()),
         2 if ui.local => "CPU ↓".into(),
         2 => format!("{} active", ui.data.active),
-        3 => String::new(),
+        3 | 5 | 6 => String::new(),
         _ if ui.logs.count() == 1 => "1 file".into(),
         _ => format!("{} files", ui.logs.count()),
     };
     if w >= x + caption.len() as u16 {
-        right(f, r, 0, caption, GOLD);
+        right(f, r, bar, caption, GOLD);
     }
-    for y in [1, h - 2] {
+    for y in [bar + 1, h - 2] {
         line(f, r, y, "─".repeat(w as usize), EDGE);
     }
     if !ui.chatting {
         let (offset, width) = underline;
-        let tab = Rect::new(r.x + offset, r.y, width, 2);
-        line(f, tab, 1, "▀".repeat(width as usize), PEACH);
+        let y = if split && ui.page < 4 { 0 } else { bar };
+        let tab = Rect::new(r.x + offset, r.y + y, width, 2);
+        if split && ui.page < 4 {
+            f.buffer_mut()
+                .set_style(Rect::new(tab.x, tab.y, width, 1), Style::new().underlined());
+        } else {
+            line(f, tab, 1, "▀".repeat(width as usize), PEACH);
+        }
     }
-    let start = if h >= 16 { 3 } else { 2 };
+    let start = if split || h >= 16 { 3 } else { 2 };
     let body = Rect::new(r.x, r.y + start, w, h - start - 2);
     if ui.help {
         for (i, s) in [
             "SHORTCUTS",
-            "1–5 tabs · 4 anomalies · 5 local logs",
+            "1–7 tabs · 5 logs · 6 disks · 7 containers",
             "F2 focus · F3 expand · F4 hide",
             "w           Show 15, 60 or 120 samples",
             "← → host · [ ] filter log source",
@@ -672,6 +786,8 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
             0 => summary(f, body, ui),
             1 => history(f, body, ui),
             3 => anomalies(f, body, ui),
+            5 => disks(f, body, ui),
+            6 => containers::draw(f, body, ui),
             _ if ui.local => processes(f, body, ui),
             _ => incidents(f, body, ui),
         }
@@ -692,7 +808,12 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
             hint("↔↕", "scroll");
         } else if ui.page == 0 {
             hint("w", "range");
-        } else if ui.page == 1 || ui.page == 3 || !ui.local {
+        } else if ui.page == 6 {
+            hint("↑↓", "select");
+            if w >= 80 {
+                hint("Home/End", "jump");
+            }
+        } else if matches!(ui.page, 1 | 3 | 5) || !ui.local {
             hint("↑↓", "scroll");
         }
         if ui.page != 4 && ui.data.hosts.len() > 1 {
@@ -871,7 +992,20 @@ fn summary(f: &mut Frame, r: Rect, ui: &Ui) {
     );
     let y = (network_y + height + 2).min(r.height - 2);
     // Pada layar kecil, peringatan tetap terlihat di tab Anomalies.
-    if network_y + height + 1 < y && ui.active_anomalies() > 0 {
+    if let Some(p) = urgent_disk(ui) {
+        let eta = p.remaining(false);
+        if network_y + height + 1 < y {
+            line(
+                f,
+                r,
+                network_y + height + 1,
+                format!("▲ Disk full in ~{eta} · press 6 for Disks"),
+                PINK,
+            );
+        } else {
+            line(f, r, 0, format!("▲ Full ~{eta} [6]"), PINK);
+        }
+    } else if network_y + height + 1 < y && ui.active_anomalies() > 0 {
         line(
             f,
             r,

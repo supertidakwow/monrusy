@@ -28,6 +28,14 @@ article{padding:10px}output{white-space:pre-wrap;overflow-wrap:anywhere;color:#b
 <td>{% if let Some(d) = m.disk %}{{ "{:.1}"|format(d) }}%{% else %}—{% endif %}</td>
 <td>{{ m.bytes_sec }} B/s</td><td>{{ m.uptime / 60 }} min</td></tr>{% endfor %}</table>{% endif %}</section>
 {% if !hosts.is_empty() %}
+{% for h in hosts %}{% let m = h.latest.metrics %}
+{% if m.id == selected && !m.volumes.is_empty() %}
+<h2>{{ selected }} · Volume</h2>
+<section><table><tr><th>Drive / mount</th><th>Terpakai</th><th>Tersedia</th><th>Kapasitas</th><th>Proyeksi</th></tr>
+{% for v in m.volumes %}<tr><td>{{ v.mount }}</td><td>{{ "{:.1}"|format(v.usage()) }}%</td>
+<td>{{ "{:.1}"|format((v.free as f64) / 1073741824.0) }} GiB</td><td>{{ "{:.1}"|format((v.total as f64) / 1073741824.0) }} GiB</td>
+<td>{% if h.online %}{{ v.outlook() }}{% else %}Offline{% endif %}</td></tr>{% endfor %}
+</table></section>{% endif %}{% endfor %}
 <h2>{{ selected }} · 120 sampel terakhir</h2>
 <section><nav><small>0–100% · Terbaru di kanan</small><div class="ok">CPU　<span style="color:#97acff">RAM</span>　<span class="bad">Disk</span></div></nav>
 {# Tampilkan riwayat CPU, RAM, dan disk pada skala yang sama. #}

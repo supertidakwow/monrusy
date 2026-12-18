@@ -4,6 +4,9 @@ name="monrusy-server"
 version="0.1.0"
 edition="2024"
 
+[features]
+docker = ["monrusy-agent/docker"]
+
 [dependencies]
 serde.workspace=true
 tokio.workspace=true

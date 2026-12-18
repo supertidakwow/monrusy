@@ -29,7 +29,7 @@ const HELP: &str = "MONRUSY  /  Server monitor
   monrusy init [file.toml]     Create a configuration file
   monrusy start [file.toml]    Start monitoring and the bot
   monrusy status [file.toml]   Show the latest sample
-  monrusy doctor [file.toml]   Check configuration and credentials
+  monrusy doctor [file.toml]   Check config, credentials and Docker access
   monrusy version              Show the version
 
 Run monrusy to choose a role on first launch or open your existing dashboard.

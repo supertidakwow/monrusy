@@ -1,13 +1,60 @@
 //! Pengambilan metrik lokal dan komunikasi keluar dengan gateway.
 
+#[cfg(feature = "docker")]
+pub mod docker;
+
 use anyhow::{Result, ensure};
-use monrusy_common::{Metrics, valid_id};
+use monrusy_common::{Metrics, Volume, valid_id};
 use reqwest::{Client, Url};
 use std::{
     env,
     time::{Duration, Instant},
 };
 use sysinfo::{Disks, Networks, System};
+
+/// Akses Docker dinonaktifkan sampai dipilih di konfigurasi.
+#[derive(Clone, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DockerConfig {
+    pub enabled: bool,
+    /// Gunakan socket atau named pipe bawaan jika tidak diatur.
+    pub socket_path: Option<String>,
+    /// Izin baca log dan restart terpisah dari izin monitoring.
+    pub logs_allowed: Vec<String>,
+    pub restart_allowed: Vec<String>,
+}
+
+impl DockerConfig {
+    /// Periksa akses lokal hanya bila pemantauan Docker diaktifkan.
+    pub async fn diagnose(&self) -> Result<()> {
+        if !self.enabled {
+            println!("Docker monitoring disabled · socket check skipped");
+            return Ok(());
+        }
+        #[cfg(feature = "docker")]
+        return docker::ContainerCollector::probe(self.socket_path.as_deref()).await;
+        #[cfg(not(feature = "docker"))]
+        anyhow::bail!(
+            "Docker monitoring enabled but unavailable in this build. Rebuild Monrusy with --features docker."
+        );
+    }
+
+    /// Periksa izin pada mesin yang memiliki socket.
+    pub fn allows(&self, action: &Action) -> bool {
+        let Some((name, id)) = action.container() else {
+            return false;
+        };
+        let allowed = if action.requires_confirmation() {
+            &self.restart_allowed
+        } else {
+            &self.logs_allowed
+        };
+        self.enabled
+            && monrusy_common::valid_container_name(name)
+            && valid_id(id)
+            && allowed.iter().any(|n| n == name)
+    }
+}
 
 /// Identitas agen, tujuan pengiriman, interval, dan izin layanan.
 #[derive(serde::Deserialize)]
@@ -16,6 +63,8 @@ pub struct Config {
     services: monrusy_services::Services,
     #[serde(default)]
     monitoring: Monitoring,
+    #[serde(default)]
+    docker: DockerConfig,
     id: String,
     server: String,
 }
@@ -44,14 +93,18 @@ pub async fn connect(cfg: Config) -> Result<()> {
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    let mut samples = collect(cfg.id.clone(), cfg.monitoring.interval_seconds);
+    let mut samples = collect_with_docker(
+        cfg.id.clone(),
+        cfg.monitoring.interval_seconds,
+        cfg.docker.clone(),
+    );
     let mut poll = url.clone();
     poll.set_path(&format!("/api/v1/tasks/{}", cfg.id));
     let auth = token.clone();
     let http = client.clone();
     tokio::spawn(async move {
         loop {
-            if let Err(e) = poll_once(&http, &poll, &auth, &cfg.id, &cfg.services).await {
+            if let Err(e) = poll_once(&http, &poll, &auth, &cfg).await {
                 eprintln!("Task: {e}");
             }
             tokio::time::sleep(Duration::from_secs(4)).await;
@@ -100,8 +153,49 @@ impl Default for Monitoring {
     }
 }
 
+/// Urutkan drive Windows dan mount Unix dari yang paling penuh.
+fn volumes() -> Vec<Volume> {
+    let mut items: Vec<_> = Disks::new_with_refreshed_list()
+        .iter()
+        .filter(|d| d.total_space() > 0 && d.available_space() <= d.total_space())
+        .map(|d| Volume {
+            forecast: None,
+            mount: d
+                .mount_point()
+                .to_string_lossy()
+                .replace(char::is_control, "�"),
+            total: d.total_space(),
+            free: d.available_space(),
+        })
+        .filter(|v| !v.mount.is_empty())
+        .collect();
+    items.sort_by(|a, b| {
+        b.usage()
+            .total_cmp(&a.usage())
+            .then_with(|| a.mount.cmp(&b.mount))
+    });
+    items
+}
+
 /// Kirim metrik ke kanal terbatas hingga penerima ditutup. Gunakan interval positif dalam detik.
 pub fn collect(id: String, interval: u64) -> tokio::sync::mpsc::Receiver<Metrics> {
+    collect_with_docker(id, interval, DockerConfig::default())
+}
+
+/// Baca cache Docker tanpa menunggu socket saat mengambil sampel mesin.
+pub fn collect_with_docker(
+    id: String,
+    interval: u64,
+    config: DockerConfig,
+) -> tokio::sync::mpsc::Receiver<Metrics> {
+    #[cfg(feature = "docker")]
+    let inventory = config
+        .enabled
+        .then(|| docker::Inventory::start(config.socket_path, Duration::from_secs(interval)));
+    #[cfg(not(feature = "docker"))]
+    if config.enabled {
+        eprintln!("Warning: Docker monitoring disabled. Rebuild Monrusy with --features docker.");
+    }
     let (tx, rx) = tokio::sync::mpsc::channel(2);
     tokio::spawn(async move {
         let mut sys = System::new();
@@ -113,7 +207,10 @@ pub fn collect(id: String, interval: u64) -> tokio::sync::mpsc::Receiver<Metrics
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         timer.tick().await;
         loop {
-            timer.tick().await;
+            tokio::select! {
+                _ = tx.closed() => break,
+                _ = timer.tick() => {}
+            }
             sys.refresh_cpu_usage();
             sys.refresh_memory();
             net.refresh(true);
@@ -124,17 +221,19 @@ pub fn collect(id: String, interval: u64) -> tokio::sync::mpsc::Receiver<Metrics
             // Gunakan waktu aktual antarbacaan saat interval bergeser.
             let rate = bytes as f64 / last.elapsed().as_secs_f64();
             last = Instant::now();
-            let disk = Disks::new_with_refreshed_list()
-                .iter()
-                .filter(|d| d.total_space() > 0)
-                .map(|d| 100.0 * (1.0 - d.available_space() as f64 / d.total_space() as f64))
-                .reduce(f64::max);
+            let volumes = volumes();
+            let disk = volumes.first().map(Volume::usage);
             let sample = Metrics {
                 id: id.clone(),
                 os: env::consts::OS.into(),
                 cpu: sys.global_cpu_usage() as f64,
                 ram: 100.0 * sys.used_memory() as f64 / sys.total_memory().max(1) as f64,
                 disk,
+                volumes,
+                #[cfg(feature = "docker")]
+                containers: inventory.as_ref().and_then(docker::Inventory::latest),
+                #[cfg(not(feature = "docker"))]
+                containers: None,
                 bytes_sec: rate as u64,
                 uptime: System::uptime(),
             };
@@ -150,31 +249,28 @@ use monrusy_common::{Action, Report, Task, now};
 use monrusy_services::Services;
 
 /// Ambil satu tugas, periksa tujuan serta masa berlaku, lalu laporkan hasilnya.
-async fn poll_once(
-    client: &Client,
-    poll: &Url,
-    token: &str,
-    id: &str,
-    services: &Services,
-) -> Result<()> {
+async fn poll_once(client: &Client, poll: &Url, token: &str, cfg: &Config) -> Result<()> {
     let res = client.post(poll.clone()).bearer_auth(token).send().await?;
     if res.status().as_u16() == 404 || res.status().as_u16() == 204 {
         return Ok(());
     }
     let task: Task = res.error_for_status()?.json().await?;
     ensure!(
-        task.host == id && valid_id(&task.id) && (0..=60).contains(&(task.expires - now())),
+        task.host == cfg.id && valid_id(&task.id) && (0..=60).contains(&(task.expires - now())),
         "invalid task"
     );
-    if let Action::Restart(name) = &task.action
-        && services.check(name).is_ok()
+    if task.action.requires_confirmation()
+        && match &task.action {
+            Action::Restart(name) => cfg.services.check(name).is_ok(),
+            _ => cfg.docker.allows(&task.action),
+        }
     {
         // Buat bukti penerimaan sebelum restart agar pengiriman ulang tidak mengeksekusi tugas dua kali.
         let dir = std::path::Path::new("monrusy-receipts");
         std::fs::create_dir_all(dir)?;
         std::fs::File::create_new(dir.join(format!("task-{}", task.id)))?;
     }
-    let result = execute(&task.action, services).await;
+    let result = execute_configured(&task.action, &cfg.services, &cfg.docker).await;
     let result = result.chars().take(3500).collect();
     let url = Url::parse(&format!("{poll}/result"))?;
     client
@@ -228,27 +324,64 @@ pub async fn top_processes() -> Vec<ProcessInfo> {
 
 /// Jalankan operasi terdaftar dan kembalikan teks untuk pengguna.
 pub async fn execute(action: &Action, services: &Services) -> String {
+    execute_configured(action, services, &DockerConfig::default()).await
+}
+
+/// Jalankan tugas sesuai kebijakan lokal untuk standalone dan agen.
+pub async fn execute_configured(
+    action: &Action,
+    services: &Services,
+    config: &DockerConfig,
+) -> String {
     match action {
+        Action::ContainerLogs { name, id } | Action::ContainerRestart { name, id } => {
+            if !config.allows(action) {
+                return "Operasi Docker tidak diizinkan.".into();
+            }
+            #[cfg(feature = "docker")]
+            {
+                match tokio::time::timeout(
+                    Duration::from_secs(30),
+                    docker::manage(
+                        config.socket_path.as_deref(),
+                        name,
+                        id,
+                        action.requires_confirmation(),
+                    ),
+                )
+                .await
+                {
+                    Ok(Ok(text)) => text,
+                    Ok(Err(_)) => {
+                        "Operasi Docker gagal. Periksa akses dan identitas container.".into()
+                    }
+                    Err(_) => "Waktu operasi Docker habis. Periksa status container.".into(),
+                }
+            }
+            #[cfg(not(feature = "docker"))]
+            {
+                let _ = (name, id);
+                "Binary ini tidak menyertakan fitur docker.".into()
+            }
+        }
         Action::Top => top_processes()
             .await
             .into_iter()
             .map(|p| format!("{} · {:.1}% CPU · {} MiB", p.name, p.cpu, p.mib))
             .collect::<Vec<_>>()
             .join("\n"),
-        Action::Disk => Disks::new_with_refreshed_list()
-            .iter()
-            .filter(|d| d.total_space() > 0)
-            .take(24)
-            .map(|d| {
-                format!(
-                    "{} · tersedia {} / {} MiB",
-                    d.mount_point().display(),
-                    d.available_space() / 1048576,
-                    d.total_space() / 1048576
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
+        Action::Disk => {
+            let items = volumes();
+            if items.is_empty() {
+                "Disk data unavailable.".into()
+            } else {
+                items
+                    .iter()
+                    .map(Volume::report)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+        }
         Action::Network => Networks::new_with_refreshed_list()
             .iter()
             .take(24)
@@ -295,10 +428,11 @@ fn key() -> Result<String> {
 }
 
 /// Periksa ID, URL, dan token tanpa menghubungi gateway.
-pub fn diagnose(cfg: &Config) -> Result<()> {
+pub async fn diagnose(cfg: &Config) -> Result<()> {
     ensure!(valid_id(&cfg.id), "invalid ID");
     destination(&cfg.server)?;
     key()?;
+    cfg.docker.diagnose().await?;
     println!("{} · gateway configuration and key found", cfg.id);
     Ok(())
 }

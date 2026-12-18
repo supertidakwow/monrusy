@@ -41,6 +41,8 @@ Mulai 80 kolom, monitor tampil di kiri dan chat AI di kanan. Di layar sempit, te
 | `1` · `2` · `3` | Buka Overview, History, atau Processes. Saat membaca database, tab ketiga berisi Incidents. |
 | `4` | Lihat lonjakan CPU, RAM, disk dan trafik di Anomalies. |
 | `5` | Buka Logs. Tekan `[` atau `]` untuk memilih file. |
+| `6` | Buka Disks untuk melihat penggunaan setiap drive atau mount. |
+| `7` | Lihat semua container Docker pada mesin terpilih. Gunakan `Home` dan `End` untuk lompat ke awal atau akhir daftar. |
 | `w` | Ganti rentang grafik dan statistik di Overview |
 | `Tab` · `Shift+Tab` | Pindah tab monitor. Saat chat masih kosong, `Tab` mengisi contoh pertanyaan. |
 | `←` · `→` | Pilih mesin di gateway |
@@ -48,6 +50,26 @@ Mulai 80 kolom, monitor tampil di kiri dan chat AI di kanan. Di layar sempit, te
 | `?` · `q` | Lihat bantuan atau keluar |
 
 Untuk chat, [atur provider AI](docs/operasi.md#ai-opsional) di `monrusy.toml` dan aktifkan `[ai]` dengan `enabled = true`. Tekan `F2`, ketik pertanyaan, lalu tekan `Enter`. Chat mengirim metrik terbaru dan hingga tiga pasang pesan sebelumnya. Gunakan `/clear` untuk menghapus riwayat sesi.
+
+### Container Docker
+
+Tekan `7` untuk melihat semua container, termasuk yang berhenti, dijeda, atau belum pernah dijalankan. Pilih baris dengan `↑` dan `↓` untuk melihat uptime, jumlah restart, total trafik masuk dan keluar, serta batas memori. Tekan `F3` untuk memperlebar tabel.
+
+![Tab Containers dengan sembilan container simulasi](docs/containers.png)
+
+Pada mesin yang dipantau, build dengan `cargo build --locked -p monrusy --features docker` dan atur `enabled = true` pada bagian `[docker]`. Akses ke socket Docker umumnya memberi kendali setara root pada host. Gateway cukup membaca data dari agen. Lihat [panduan izin socket, doctor, dan perintah Docker di Telegram](docs/operasi.md#docker-dan-keamanan-socket).
+
+### Disk per volume
+
+Tekan `6` untuk melihat ruang terpakai, ruang kosong, dan kapasitas tiap volume pada mesin yang dipilih. Misalnya `C:\` dan `D:\` di Windows atau `/` dan `/data` di Linux. Agen mengurutkan volume dari yang paling penuh. Gunakan `↑` dan `↓` untuk menggulir, atau ketik `/disk` di chat lokal atau Telegram.
+
+![Contoh tab Disks dengan empat volume simulasi](docs/disks.png)
+
+**Proyeksi disk penuh** dihitung terpisah untuk setiap volume. Jika `/data` masih punya 120 GiB dan pemakaian naik 24 GiB per hari, Telegram bisa memberi peringatan “/data akan penuh dalam ~5 hari” meski pemakaian baru 40%.
+
+Setelah minimal 6 jam pengamatan, tab Disks menampilkan laju pertumbuhan dan estimasi waktu tersisa bila trennya konsisten. Peringatan awal aktif saat estimasi mencapai 7 hari atau kurang. [Atur jangka peringatannya](docs/operasi.md#proyeksi-disk-penuh) lewat `disk_forecast_days`. Semua perhitungan berjalan tanpa AI.
+
+Overview, History, deteksi anomali, dan aturan ambang disk tetap memakai persentase tertinggi pada setiap sampel.
 
 ### Anomali dan beberapa file log
 
