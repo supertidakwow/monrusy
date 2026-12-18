@@ -1,6 +1,8 @@
 //! Komponen tampilan Ratatui dengan latar bawaan terminal.
 
 mod containers;
+#[cfg(feature = "security")]
+mod security;
 
 use crate::tui::Ui;
 use monrusy_common::now;
@@ -663,8 +665,8 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
     let mut underline = (0, 0);
     let mut x = 0;
     let active = ui.active_anomalies();
-    let compact = w < 88;
-    let split = w < 60;
+    let compact = w < if cfg!(feature = "security") { 98 } else { 88 };
+    let split = w < if cfg!(feature = "security") { 80 } else { 60 };
     let narrow = w < 80;
     let labels = if compact {
         [
@@ -675,6 +677,8 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
             "Logs",
             "Disks",
             "Containers",
+            #[cfg(feature = "security")]
+            "Security",
         ]
     } else {
         [
@@ -685,6 +689,8 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
             "Logs",
             "Disks",
             "Containers",
+            #[cfg(feature = "security")]
+            "Security",
         ]
     };
     for (i, label) in labels.iter().enumerate() {
@@ -735,11 +741,11 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
         1 => format!("{} samples", ui.data.samples.len()),
         2 if ui.local => "CPU ↓".into(),
         2 => format!("{} active", ui.data.active),
-        3 | 5 | 6 => String::new(),
+        3 | 5..=7 => String::new(),
         _ if ui.logs.count() == 1 => "1 file".into(),
         _ => format!("{} files", ui.logs.count()),
     };
-    if w >= x + caption.len() as u16 {
+    if w >= x + caption.len() as u16 || (split && w >= 60) {
         right(f, r, bar, caption, GOLD);
     }
     for y in [bar + 1, h - 2] {
@@ -761,7 +767,11 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
     if ui.help {
         for (i, s) in [
             "SHORTCUTS",
-            "1–7 tabs · 5 logs · 6 disks · 7 containers",
+            if cfg!(feature = "security") {
+                "1–8 tabs · 7 containers · 8 security"
+            } else {
+                "1–7 tabs · 5 logs · 6 disks · 7 containers"
+            },
             "F2 focus · F3 expand · F4 hide",
             "w           Show 15, 60 or 120 samples",
             "← → host · [ ] filter log source",
@@ -788,6 +798,8 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
             3 => anomalies(f, body, ui),
             5 => disks(f, body, ui),
             6 => containers::draw(f, body, ui),
+            #[cfg(feature = "security")]
+            7 => security::draw(f, body, ui),
             _ if ui.local => processes(f, body, ui),
             _ => incidents(f, body, ui),
         }
@@ -808,7 +820,7 @@ fn monitor(f: &mut Frame, r: Rect, ui: &Ui) {
             hint("↔↕", "scroll");
         } else if ui.page == 0 {
             hint("w", "range");
-        } else if ui.page == 6 {
+        } else if matches!(ui.page, 6 | 7) {
             hint("↑↓", "select");
             if w >= 80 {
                 hint("Home/End", "jump");

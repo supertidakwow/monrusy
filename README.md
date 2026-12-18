@@ -43,13 +43,22 @@ Mulai 80 kolom, monitor tampil di kiri dan chat AI di kanan. Di layar sempit, te
 | `5` | Buka Logs. Tekan `[` atau `]` untuk memilih file. |
 | `6` | Buka Disks untuk melihat penggunaan setiap drive atau mount. |
 | `7` | Lihat semua container Docker pada mesin terpilih. Gunakan `Home` dan `End` untuk lompat ke awal atau akhir daftar. |
+| `8` | Buka Security pada build dengan fitur `security`. |
 | `w` | Ganti rentang grafik dan statistik di Overview |
 | `Tab` · `Shift+Tab` | Pindah tab monitor. Saat chat masih kosong, `Tab` mengisi contoh pertanyaan. |
 | `←` · `→` | Pilih mesin di gateway |
 | `↑` · `↓` · `Home` | Gulir atau kembali ke data terbaru |
 | `?` · `q` | Lihat bantuan atau keluar |
 
-Untuk chat, [atur provider AI](docs/operasi.md#ai-opsional) di `monrusy.toml` dan aktifkan `[ai]` dengan `enabled = true`. Tekan `F2`, ketik pertanyaan, lalu tekan `Enter`. Chat mengirim metrik terbaru dan hingga tiga pasang pesan sebelumnya. Gunakan `/clear` untuk menghapus riwayat sesi.
+Untuk chat, [atur provider AI](docs/operasi.md#ai-opsional) di `monrusy.toml` dan aktifkan `[ai]` dengan `enabled = true`. Tekan `F2`, ketik pertanyaan, lalu tekan `Enter`. Chat mengirim metrik terbaru dan potongan satu pasang pesan sebelumnya. Gunakan `/clear` untuk menghapus riwayat sesi.
+
+### Monrusy Security
+
+Tekan `8` untuk melihat temuan dari laporan lokal Trivy atau OSV-Scanner. Monrusy memprioritaskan advisory kritis dan kecocokan katalog CISA KEV. Pembuatan laporan tetap dilakukan oleh alat terpisah. Tidak ada panggilan AI saat pemeriksaan atau alert.
+
+![Tab Security dengan laporan simulasi](docs/security.png)
+
+Build dengan `cargo build --release --locked -p monrusy --features security`. Lihat [konfigurasi laporan, gateway dan perintah Telegram](docs/operasi.md#monrusy-security).
 
 ### Container Docker
 

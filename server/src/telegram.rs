@@ -319,6 +319,15 @@ impl Bot {
                 None => return self.server_menu().await,
             }
         };
+        #[cfg(feature = "security")]
+        if matches!(
+            args.as_slice(),
+            ["/security" | "/cve" | "/critical"]
+                | ["/cve" | "/critical", _]
+                | ["/security", "history" | "resolved"]
+        ) {
+            return app.security_message(&host, &args).await;
+        }
         let request = match args.as_slice() {
             ["/containers"] => Some(Command::Containers),
             ["/logs", name] => Some(Command::Logs(name)),
@@ -492,12 +501,18 @@ impl Bot {
             ["/diagnose"] => return app.ask(&host, "Diagnosis kondisi saat ini").await,
             ["/ask", q @ ..] if !q.is_empty() => return app.ask(&host, &q.join(" ")).await,
             _ => {
-                return Ok(concat!(
+                let help = concat!(
                     "/start /servers /select ID /status /alerts /history /incidents ",
                     "/settings /services /service NAMA /restart NAMA /analyze ID /ask pertanyaan ",
                     "/containers /logs NAMA /restart container NAMA /restart service NAMA"
-                )
-                .into());
+                );
+                #[cfg(feature = "security")]
+                if app.cfg.security.enabled {
+                    return Ok(format!(
+                        "{help} /security /cve /critical /security history /security resolved"
+                    ));
+                }
+                return Ok(help.into());
             }
         };
         let service_list = matches!(&action, Action::Services);

@@ -73,3 +73,13 @@ CREATE TABLE IF NOT EXISTS task_routes(
     expires INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS route_channel ON task_routes(channel,expires);
+
+-- Pisahkan laporan keamanan dari sampel per detik.
+CREATE TABLE IF NOT EXISTS security_state(
+    host TEXT PRIMARY KEY, checked INTEGER NOT NULL, complete INTEGER NOT NULL,
+    interval_hours INTEGER NOT NULL, findings TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS security_history(
+    host TEXT NOT NULL, at INTEGER NOT NULL, summary TEXT NOT NULL, resolved TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS security_by_host ON security_history(host,at);

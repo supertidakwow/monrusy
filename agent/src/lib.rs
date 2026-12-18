@@ -2,6 +2,7 @@
 
 #[cfg(feature = "docker")]
 pub mod docker;
+pub mod security;
 
 use anyhow::{Result, ensure};
 use monrusy_common::{Metrics, Volume, valid_id};
@@ -65,6 +66,8 @@ pub struct Config {
     monitoring: Monitoring,
     #[serde(default)]
     docker: DockerConfig,
+    #[serde(default)]
+    security: security::Config,
     id: String,
     server: String,
 }
@@ -93,6 +96,17 @@ pub async fn connect(cfg: Config) -> Result<()> {
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
+    security::check(&cfg.security, false, false)?;
+    #[cfg(feature = "security")]
+    if cfg.security.enabled {
+        security::start(
+            cfg.security.clone(),
+            &cfg.id,
+            client.clone(),
+            url.clone(),
+            token.clone(),
+        );
+    }
     let mut samples = collect_with_docker(
         cfg.id.clone(),
         cfg.monitoring.interval_seconds,
@@ -433,6 +447,7 @@ pub async fn diagnose(cfg: &Config) -> Result<()> {
     destination(&cfg.server)?;
     key()?;
     cfg.docker.diagnose().await?;
+    security::check(&cfg.security, false, true)?;
     println!("{} · gateway configuration and key found", cfg.id);
     Ok(())
 }

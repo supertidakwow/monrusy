@@ -75,7 +75,8 @@ async fn fleet_and_explicit_ai_only() -> Result<()> {
     let counter = calls.clone();
     let fake=Router::new().route("/api/chat",post(move|Json(v):Json<serde_json::Value>|async move{
  counter.fetch_add(1,SeqCst);
- assert_eq!(v["options"]["num_predict"],512);
+ assert_eq!(v["options"]["num_predict"],256);
+ assert_eq!(v["options"]["num_ctx"],2048);
  assert!(v["messages"].to_string().contains("Disk"));
  Json(json!({"model":"test","created_at":"2025-01-01T00:00:00Z","done":true,"message":{"role":"assistant","content":"Disk penuh"}}))
  }));
@@ -144,7 +145,7 @@ async fn cloud_key_privacy_and_model_cache() -> Result<()> {
     let fake=Router::new().route("/v1/chat/completions",post(move|h:HeaderMap,Json(v):Json<serde_json::Value>|async move{
         counter.fetch_add(1,SeqCst);
         assert_eq!(h["authorization"],"Bearer fake-test-key");
-        assert_eq!(v["max_tokens"],512);
+        assert_eq!(v["max_tokens"],256);
         let body=v.to_string();
         assert!(!body.contains("/private-mount"));
         assert!(!body.contains("node0") && !body.contains("fake-test-key"));

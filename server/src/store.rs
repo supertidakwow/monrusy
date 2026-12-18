@@ -313,6 +313,7 @@ impl App {
             "DELETE FROM samples WHERE at<?",
             "DELETE FROM container_stats WHERE at<?",
             "DELETE FROM container_events WHERE at<?",
+            "DELETE FROM security_history WHERE at<?",
             "DELETE FROM notifications WHERE at<?",
         ] {
             sqlx::query(query)

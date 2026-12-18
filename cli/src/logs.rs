@@ -20,6 +20,9 @@ struct Options {
     monitoring: Interval,
     #[serde(default)]
     docker: monrusy_agent::DockerConfig,
+    #[cfg(feature = "security")]
+    #[serde(default)]
+    security: monrusy_agent::security::Config,
 }
 /// Parameter yang juga dipakai layanan saat mengevaluasi anomali.
 #[derive(Default, Deserialize)]
@@ -41,6 +44,8 @@ pub struct Settings {
     pub gap: i64,
     pub days: u16,
     pub docker: monrusy_agent::DockerConfig,
+    #[cfg(feature = "security")]
+    pub security: monrusy_agent::security::Config,
 }
 
 /// Baca pengaturan TUI dan selesaikan jalur relatif dari lokasi TOML.
@@ -90,6 +95,8 @@ pub fn load(path: &Path, standalone: bool) -> Result<Settings> {
         gap,
         days,
         docker: opts.docker,
+        #[cfg(feature = "security")]
+        security: opts.security,
     })
 }
 

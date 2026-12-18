@@ -1282,6 +1282,7 @@ dependencies = [
  "bollard",
  "futures-util",
  "monrusy-common",
+ "monrusy-security",
  "monrusy-services",
  "reqwest",
  "serde",
@@ -1301,6 +1302,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "monrusy-security"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "monrusy-common",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "monrusy-server"
 version = "0.1.0"
 dependencies = [
@@ -1310,6 +1322,7 @@ dependencies = [
  "base64 0.22.1",
  "monrusy-agent",
  "monrusy-common",
+ "monrusy-security",
  "monrusy-services",
  "reqwest",
  "rig-core",

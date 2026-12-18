@@ -6,6 +6,8 @@ use monrusy_common::now;
 use monrusy_server::{Sample, Snapshot, ViewSource};
 use std::time::{Duration, Instant};
 
+const TABS: usize = 7 + cfg!(feature = "security") as usize;
+
 /// Status tampilan yang dipertahankan antarframe.
 pub struct Ui {
     /// Hasil deteksi dari jendela sampel mesin terpilih.
@@ -25,6 +27,8 @@ pub struct Ui {
     pub processes: Vec<monrusy_agent::ProcessInfo>,
     pub mode: &'static str,
     pub data: Snapshot,
+    #[cfg(feature = "security")]
+    pub security: Option<monrusy_server::security::View>,
     pub page: usize,
     pub offset: usize,
     pub help: bool,
@@ -54,6 +58,8 @@ impl Ui {
                 incidents: vec![],
                 active: 0,
             },
+            #[cfg(feature = "security")]
+            security: None,
             page: 0,
             offset: 0,
             help: false,
@@ -175,9 +181,18 @@ impl Ui {
                 };
             }
             Char('?') => self.help = true,
-            Tab => self.page = (page + 1) % 7,
-            BackTab => self.page = (page + 6) % 7,
-            Char(c @ '1'..='7') => self.page = c as usize - '1' as usize,
+            Tab => self.page = (page + 1) % TABS,
+            BackTab => self.page = (page + TABS - 1) % TABS,
+            Char(c @ '1'..='8') if (c as usize - '1' as usize) < TABS => {
+                self.page = c as usize - '1' as usize
+            }
+            #[cfg(feature = "security")]
+            End if page == 7 => {
+                self.offset = self
+                    .security
+                    .as_ref()
+                    .map_or(0, |v| v.items.len().saturating_sub(1))
+            }
             End if page == 6 => self.offset = self.last_container(),
             Up | Char('k') => self.offset = self.offset.saturating_sub(1),
             Left if page == 4 => self.log_column = self.log_column.saturating_sub(12),
@@ -199,6 +214,8 @@ impl Ui {
                         .samples
                         .last()
                         .map_or(0, |s| s.metrics.volumes.len()),
+                    #[cfg(feature = "security")]
+                    7 => self.security.as_ref().map_or(0, |v| v.items.len()),
                     6 => self.containers().map_or(0, <[_]>::len),
                     _ => 0,
                 };
@@ -268,6 +285,8 @@ async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource, path: &s
             Ok(None) => {}
         }
     }
+    #[cfg(feature = "security")]
+    let mut security_refresh = Instant::now();
     let mut refresh = Instant::now();
     let mut top: Option<tokio::task::JoinHandle<Vec<monrusy_agent::ProcessInfo>>> = None;
     let mut dirty = true;
@@ -326,6 +345,37 @@ async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource, path: &s
             }
             ui.detect(settings.sigma, settings.gap);
             refresh = Instant::now() + Duration::from_secs(1);
+            dirty = true;
+        }
+        // Baca laporan hanya saat tab dibuka. Hindari kueri pada setiap frame.
+        #[cfg(feature = "security")]
+        if ui.page == 7 && Instant::now() >= security_refresh {
+            match &source {
+                ViewSource::Archive(db) => {
+                    ui.security = db.security(&ui.data.selected).await.unwrap_or_else(|_| {
+                        Some(monrusy_server::security::View {
+                            checked: now(),
+                            ..Default::default()
+                        })
+                    });
+                    security_refresh = Instant::now() + Duration::from_secs(30);
+                }
+                ViewSource::Local(_) if settings.security.enabled => {
+                    let cfg = settings.security.clone();
+                    cfg.validate(false)?;
+                    let batch = tokio::task::spawn_blocking(move || cfg.collect()).await?;
+                    let mut view = ui.security.take().unwrap_or_default();
+                    view.update(batch);
+                    ui.security = Some(view);
+                    security_refresh = Instant::now() + settings.security.interval();
+                }
+                _ => security_refresh = Instant::now() + Duration::from_secs(30),
+            }
+            ui.offset = ui.offset.min(
+                ui.security
+                    .as_ref()
+                    .map_or(0, |v| v.items.len().saturating_sub(1)),
+            );
             dirty = true;
         }
         if dirty {
@@ -399,6 +449,11 @@ async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource, path: &s
                 let target = (pos + if k.code == KeyCode::Left { n - 1 } else { 1 }) % n;
                 ui.chat.reset();
                 ui.data.selected = hosts[target].clone();
+                #[cfg(feature = "security")]
+                {
+                    ui.security = None;
+                    security_refresh = Instant::now();
+                }
                 ui.data.samples.clear();
                 ui.data.incidents.clear();
                 ui.data.active = 0;
@@ -471,7 +526,7 @@ mod tests {
                 && full.contains("vps-01")
         );
         for (w, h) in [(1, 1), (47, 17), (48, 18), (72, 23), (80, 24), (120, 40)] {
-            for i in 0..7 {
+            for i in 0..TABS {
                 ui.page = i;
                 render(&ui, w, h);
             }
@@ -646,9 +701,14 @@ mod tests {
         ui.key(key(KeyCode::Tab));
         assert!(render(&ui, 80, 24).contains("Docker data unavailable"));
         ui.key(key(KeyCode::Tab));
+        #[cfg(feature = "security")]
+        {
+            assert!(render(&ui, 48, 18).contains("8 Security"));
+            ui.key(key(KeyCode::Tab));
+        }
         assert_eq!(ui.page, 0);
         ui.key(key(KeyCode::BackTab));
-        assert_eq!(ui.page, 6);
+        assert_eq!(ui.page, TABS - 1);
     }
 
     /// Semua status bisa dipilih, termasuk saat daftar melebihi tinggi layar.

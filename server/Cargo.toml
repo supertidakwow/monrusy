@@ -5,9 +5,11 @@ version="0.1.0"
 edition="2024"
 
 [features]
+security = ["dep:monrusy-security", "monrusy-agent/security"]
 docker = ["monrusy-agent/docker"]
 
 [dependencies]
+monrusy-security={path="../security",optional=true}
 serde.workspace=true
 tokio.workspace=true
 monrusy-common.workspace=true

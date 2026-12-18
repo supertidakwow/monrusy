@@ -5,9 +5,11 @@ version="0.1.0"
 edition="2024"
 
 [features]
+security = ["dep:monrusy-security"]
 docker = ["dep:bollard", "dep:futures-util", "dep:time"]
 
 [dependencies]
+monrusy-security={path="../security",optional=true}
 bollard={version="0.22",optional=true,default-features=false,features=["pipe","time"]}
 futures-util={version="0.3",optional=true}
 time={version="0.3",optional=true,features=["parsing"]}

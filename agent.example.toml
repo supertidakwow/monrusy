@@ -14,3 +14,13 @@ restart_allowed = []
 # [logs]
 # api = 'logs/api.log'
 # worker = 'logs/worker.log'
+
+# Perlu --features security dan laporan JSON lokal.
+[security]
+enabled = false
+interval_hours = 6
+max_age_hours = 48
+# kev_path = "/var/lib/monrusy/kev.json"
+# [security.reports]
+# os = "/var/lib/monrusy/os.json"
+# api = "/var/lib/monrusy/api.json"

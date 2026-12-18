@@ -38,6 +38,8 @@ pub use forecast::DiskTrends;
 mod management;
 /// Pembacaan konfigurasi dan pemilihan mode.
 mod runtime;
+#[cfg(feature = "security")]
+pub mod security;
 /// Penyimpanan metrik dan evaluasi aturan.
 mod store;
 /// Siklus tugas administratif dan hasilnya.
@@ -60,6 +62,8 @@ struct Config {
     monitoring: monrusy_agent::Monitoring,
     #[serde(default)]
     docker: monrusy_agent::DockerConfig,
+    #[serde(default)]
+    security: monrusy_agent::security::Config,
     #[serde(default)]
     services: monrusy_services::Services,
     #[serde(default = "legacy_ai")]
@@ -198,22 +202,53 @@ async fn analyze(State(app): State<Shared>, Path(id): Path<i64>, headers: Header
 
 /// Pisahkan rute admin dari rute agen yang memeriksa token per mesin.
 fn router(app: Shared) -> Router {
-    Router::new().route("/",get(dashboard::page))
- .route("/htmx.js",get(||async{([("content-type","text/javascript")],include_str!("../htmx.min.js"))}))
- .route("/api/v1/servers",get(|State(a):State<Shared>|async move{a.hosts().await.map(Json).map_err(internal)}))
- .route("/api/v1/servers/{id}/metrics",get(|State(a):State<Shared>,Path(id):Path<String>|async move{a.history(&id,40320).await.map(Json).map_err(internal)}))
- .route("/api/v1/incidents",get(|State(a):State<Shared>|async move{a.incidents().await.map(Json).map_err(internal)}))
- .route("/api/v1/incidents/{id}/analyze",post(analyze))
- .route_layer(middleware::from_fn_with_state(app.clone(),admin))
- .route("/api/v1/agents/{host}/status",get(tasks::status))
- .route("/api/v1/tasks/{host}",post(tasks::claim))
- .route("/api/v1/tasks/{host}/result",post(tasks::result))
- .route("/api/v1/metrics",post(ingest)).with_state(app)
+    let routes =
+        Router::new()
+            .route("/", get(dashboard::page))
+            .route(
+                "/htmx.js",
+                get(|| async {
+                    (
+                        [("content-type", "text/javascript")],
+                        include_str!("../htmx.min.js"),
+                    )
+                }),
+            )
+            .route(
+                "/api/v1/servers",
+                get(|State(a): State<Shared>| async move {
+                    a.hosts().await.map(Json).map_err(internal)
+                }),
+            )
+            .route(
+                "/api/v1/servers/{id}/metrics",
+                get(
+                    |State(a): State<Shared>, Path(id): Path<String>| async move {
+                        a.history(&id, 40320).await.map(Json).map_err(internal)
+                    },
+                ),
+            )
+            .route(
+                "/api/v1/incidents",
+                get(|State(a): State<Shared>| async move {
+                    a.incidents().await.map(Json).map_err(internal)
+                }),
+            )
+            .route("/api/v1/incidents/{id}/analyze", post(analyze))
+            .route_layer(middleware::from_fn_with_state(app.clone(), admin))
+            .route("/api/v1/agents/{host}/status", get(tasks::status))
+            .route("/api/v1/tasks/{host}", post(tasks::claim))
+            .route("/api/v1/tasks/{host}/result", post(tasks::result))
+            .route("/api/v1/metrics", post(ingest));
+    #[cfg(feature = "security")]
+    let routes = routes.route("/api/v1/security/{host}", post(security::ingest));
+    routes.with_state(app)
 }
 
 /// Validasi konfigurasi, buka SQLite, lalu jalankan pengumpul lokal atau gateway.
 async fn launch(mut cfg: Config, doctor: bool) -> Result<()> {
     let local = cfg.id.clone();
+    monrusy_agent::security::check(&cfg.security, local.is_none(), doctor)?;
     let m = &cfg.monitoring;
     ensure!(
         (1..=365).contains(&m.retention_days) && (1..=3600).contains(&m.interval_seconds),
@@ -312,6 +347,10 @@ async fn launch(mut cfg: Config, doctor: bool) -> Result<()> {
         }
     });
     if let Some(id) = local {
+        #[cfg(feature = "security")]
+        if app.cfg.security.enabled {
+            security::start(app.clone(), id.clone());
+        }
         let worker = app.clone();
         let host = id.clone();
         tokio::spawn(async move {

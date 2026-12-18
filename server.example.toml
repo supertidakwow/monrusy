@@ -35,3 +35,10 @@ sigma = 3
 # [logs]
 # api = 'logs/api.log'
 # worker = 'logs/worker.log'
+
+# Gateway menerima ringkasan dari agen tanpa membaca file lokal.
+[security]
+enabled = false
+minimum_severity = "high"
+notify_exploited = true
+notify_resolved = true

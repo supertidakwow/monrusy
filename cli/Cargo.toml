@@ -5,6 +5,7 @@ version="0.2.0"
 edition="2024"
 
 [features]
+security = ["monrusy-agent/security", "monrusy-server/security"]
 docker = ["monrusy-agent/docker"]
 
 [dependencies]

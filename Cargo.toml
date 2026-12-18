@@ -1,7 +1,7 @@
 # Bagikan versi dan fitur dependensi antar-crate.
 [workspace]
 resolver="2"
-members=["agent","common","server","services","cli"]
+members=["agent","common","server","services","cli","security"]
 
 [workspace.dependencies]
 monrusy-common={path="common"}

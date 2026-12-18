@@ -74,7 +74,7 @@ Mulai 80 kolom, monitor dan chat tampil berdampingan. Gunakan `F2` untuk menggan
 
 Chat memakai [konfigurasi AI](#ai-opsional) standalone atau gateway dari file yang dipilih, dengan `monrusy.toml` sebagai bawaan. Variabel API key harus tersedia di proses terminal. Status Ready menunjukkan konfigurasi lolos pemeriksaan lokal. Koneksi baru dicoba saat mengirim pesan.
 
-Tekan `F2` dari monitor. Ketik hingga 500 karakter atau tekan `Tab` untuk memilih contoh pertanyaan sebelum percakapan dimulai. Kamu bisa menyunting contoh sebelum menekan `Enter` untuk mengirim. Provider menerima pertanyaan, sampel terbaru tanpa ID mesin, usia sampel dan hingga tiga pasang pesan sebelumnya. Jangan masukkan kredensial. Gunakan `PgUp` dan `PgDn` untuk menggulir, `End` untuk melihat jawaban terbaru, `Ctrl+U` untuk mengosongkan draf dan `Esc` untuk kembali ke monitor.
+Tekan `F2` dari monitor. Ketik hingga 500 karakter atau tekan `Tab` untuk memilih contoh pertanyaan sebelum percakapan dimulai. Kamu bisa menyunting contoh sebelum menekan `Enter` untuk mengirim. Provider menerima pertanyaan, sampel terbaru tanpa ID mesin, usia sampel dan potongan percakapan terakhir (maksimal 120 karakter pertanyaan dan 240 karakter jawaban). Jangan masukkan kredensial. Gunakan `PgUp` dan `PgDn` untuk menggulir, `End` untuk melihat jawaban terbaru, `Ctrl+U` untuk mengosongkan draf dan `Esc` untuk kembali ke monitor.
 
 Terminal menyimpan hingga 20 pasang pesan di memori. Perintah `/clear`, pergantian mesin dan keluar dari TUI menghapus percakapan lokal. Permintaan yang sudah terkirim dapat tetap diproses provider. Chat terminal tidak masuk cache atau laporan penggunaan SQLite.
 
@@ -128,6 +128,64 @@ Untuk grup privat, isi juga `chat_id` numerik grup serta daftar ID admin. Pesan 
 | `/ai`, `/diagnose`, `/ask Kenapa CPU tinggi?`, `/analyze 1`, `/usage` | Analisis dan statistik penggunaan AI |
 
 Pengaturan dari Telegram tersimpan di SQLite, mengesampingkan nilai TOML per mesin. Hasil tugas pemeriksaan dan restart dikirim lewat antrean. Bila Telegram gagal, monitoring terus berjalan dan pengiriman dicoba lagi. Pesan dapat terkirim ulang bila koneksi terputus saat pengiriman.
+
+## Monrusy Security
+
+Monrusy membaca laporan kerentanan yang sudah dibuat oleh alat tepercaya. Pemantauan ini berjalan tanpa model, Python, akses root tambahan, atau koneksi langsung ke API OSV, NVD, dan CISA. Siapkan pembuatan dan pembaruan laporan secara terpisah. Biaya pemindaian dan kebijakan jaringan alat tersebut bergantung pada konfigurasinya.
+
+Build dengan `cargo build --release --locked -p monrusy --features security`. Tambahkan Docker dengan `--features docker,security`. Jalankan binary hasil build di `target/release/`. Fitur tetap nonaktif sampai `enabled = true`.
+
+### Sumber laporan
+
+Pada standalone atau agen, edit bagian berikut. Nama sumber bebas, misalnya `os`, `api` atau `dependencies`. Cantumkan hanya file yang tersedia. Jalur relatif dihitung dari direktori kerja proses.
+
+```toml
+[security]
+enabled = true
+interval_hours = 6
+max_age_hours = 48
+# kev_path = "/var/lib/monrusy/kev.json"
+
+[security.reports]
+os = "/var/lib/monrusy/os.json"
+api = "/var/lib/monrusy/api.json"
+```
+
+- **Trivy JSON v2** mendukung hasil paket OS dan bahasa pemrograman dalam laporan mesin, image, atau aplikasi. Versi perbaikan mengikuti `FixedVersion`.
+- **OSV-Scanner JSON** memerlukan `results` berisi sumber beserta paketnya. Prioritas mengikuti `database_specific.severity`. Jika tidak tersedia, statusnya `Unknown`. Monrusy tidak menebak versi perbaikan dari rentang versi.
+- **CISA KEV** bersifat opsional. Gunakan salinan JSON [katalog resmi](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) yang diperbarui berkala. Monrusy mencocokkan ID CVE atau alias OSV. Tanpa katalog, angka KEV hanya menunjukkan jumlah kecocokan yang diketahui.
+
+Gunakan laporan lengkap tanpa filter dan perbarui file secara atomik. Batasi izin tulis pada pembuat laporan. Batas per mesin adalah 16 sumber, 8 MiB per file, dan 1.000 temuan unik. Usia file dihitung dari waktu modifikasi, jadi menyalin ulang laporan lama bisa membuatnya terlihat baru. Interval 1–168 jam. Batas usia minimal sama dengan interval dan maksimal 8.760 jam.
+
+Jalankan `monrusy doctor monrusy.toml` untuk memeriksa file sebelum `monrusy start`. Pembacaan pertama dilakukan saat layanan mulai. Laporan yang gagal dibaca, kedaluwarsa, atau tanpa cakupan yang dikenali menghasilkan status `Incomplete`. Temuan terakhir dipertahankan. Status `Stale` menandai keterlambatan lebih dari lima menit setelah jadwal penerimaan. `Updated` berarti laporan berhasil dibaca, bukan jaminan sistem bebas kerentanan.
+
+### Alert dan gateway
+
+Gateway dan agen perlu dibangun dengan fitur `security` dan diaktifkan pada kedua sisi. Pada gateway, atur kebijakan berikut tanpa `reports` atau `kev_path`. Untuk standalone, gabungkan opsi ke bagian `[security]` yang sama, sebelum `[security.reports]`.
+
+```toml
+[security]
+enabled = true
+minimum_severity = "high"
+notify_exploited = true
+notify_resolved = true
+```
+
+Agen mengirim nama sumber, ID advisory, paket, versi, tingkat dampak, tanda KEV dan status laporan ke gateway melalui koneksi terautentikasi. Isi kode, path target, deskripsi laporan, dan katalog lengkap tetap lokal. Gunakan nama sumber yang tidak sensitif. Ringkasan disimpan di SQLite. Riwayat mengikuti `monitoring.retention_days`.
+
+Secara bawaan, alert dikirim untuk temuan High atau Critical, kecocokan KEV, kenaikan prioritas, dan pemulihan yang relevan. Laporan berulang tidak mengirim alert yang sama. `/mute` tetap berlaku. Status resolved berarti advisory tidak lagi muncul untuk kombinasi sumber dan paket yang sama di laporan berikutnya. Perubahan cakupan atau filter juga dapat menghilangkan temuan. Periksa laporan asli sebelum menyimpulkan patch berhasil.
+
+Tekan `8` di TUI lalu gunakan `↑ ↓` dan `Home` atau `End` untuk memilih temuan. Mode lokal membaca file saat tab dibuka dan sesuai interval selama tab aktif. Mode arsip mengambil status dari SQLite saat tab dibuka dan memperbaruinya tiap 30 detik.
+
+| Telegram | Hasil untuk mesin pilihan |
+| --- | --- |
+| `/security` | Status dan jumlah temuan |
+| `/cve` · `/cve 2` | Lima temuan per halaman beserta versi perbaikan bila tersedia |
+| `/critical` | Temuan Critical, dengan nomor halaman opsional |
+| `/security history` | Sepuluh pemeriksaan terakhir |
+| `/security resolved` | Ringkasan tiga pemeriksaan terakhir yang mencatat pemulihan |
+
+Gunakan chat admin tepercaya karena pesan dapat memuat nama paket dan versi. Perintah ini hanya membaca data. Monrusy tidak memasang patch otomatis atau mengirim laporan keamanan ke model.
 
 ## Docker dan keamanan socket
 
@@ -236,7 +294,7 @@ model = "nama-model"
 | openrouter | openai/gpt-4.1-mini | OPENROUTER_API_KEY |
 | custom / compatible | ID dari gateway model | MONRUSY_AI_API_KEY atau nama berakhiran _API_KEY |
 
-Kunci hanya di environment. Rig mengirim metrik tanpa ID host dan pertanyaan pengguna atau jenis insiden saat diminta. Jangan masukkan rahasia dalam pertanyaan. Pertanyaan ikut tersimpan di cache lokal. Endpoint kustom memakai Bearer dan akhiran `/chat/completions`. Gunakan HTTPS kecuali loopback. Tidak ada fallback ke provider lain. Batas keluaran 512 token, timeout 90 detik. Cache terpisah per provider, endpoint, model dan insiden atau sampel serta pertanyaan. Penggunaan menghitung respons sukses, termasuk jumlah respons tanpa laporan token. Provider cloud bisa mengenakan biaya.
+Kunci hanya di environment. Rig mengirim metrik tanpa ID host dan pertanyaan pengguna atau jenis insiden saat diminta. Jangan masukkan rahasia dalam pertanyaan. Pertanyaan ikut tersimpan di cache lokal. Endpoint kustom memakai Bearer dan akhiran `/chat/completions`. Gunakan HTTPS kecuali loopback. Tidak ada fallback ke provider lain. Batas keluaran 256 token, konteks Ollama 2.048 token, timeout 90 detik. Cache terpisah per provider, endpoint, model dan insiden atau sampel serta pertanyaan. Penggunaan menghitung respons sukses, termasuk jumlah respons tanpa laporan token. Provider cloud bisa mengenakan biaya.
 
 ## Layanan dan pengujian
 

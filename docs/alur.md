@@ -93,3 +93,21 @@ flowchart TD
 ```
 
 Monitoring tetap berjalan saat provider gagal. Pertanyaan pengguna ikut dikirim ke provider dan disimpan di cache. Jangan sertakan kredensial. [Pilih provider AI](operasi.md#ai-opsional).
+
+## Laporan keamanan opsional
+
+```mermaid
+flowchart TD
+    A["Laporan Trivy atau OSV-Scanner lokal"] --> B{"Semua sumber terbaca dan cukup baru?"}
+    B -->|Ya| C["Ringkas temuan dan cocokkan KEV jika tersedia"]
+    B -->|Tidak| D["Tandai Incomplete"]
+    C --> E["Standalone atau gateway terautentikasi"]
+    D --> E
+    E --> F{"Laporan lengkap?"}
+    F -->|Ya| G["Bandingkan dengan temuan sebelumnya"]
+    F -->|Tidak| H["Pertahankan temuan sebelumnya"]
+    G --> I["SQLite dan tab Security"]
+    H --> I
+    I --> J{"Perubahan memenuhi aturan dan tidak dibisukan?"}
+    J -->|Ya| K["Antrean notifikasi"]
+```

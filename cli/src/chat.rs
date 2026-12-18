@@ -137,19 +137,11 @@ impl Chat {
                     self.notice = "Waiting for metrics. Try again shortly.".into();
                     return;
                 };
-                let sample = Sample {
-                    at: s.at,
-                    metrics: s.metrics.clone(),
-                };
                 self.local = None;
                 let question = std::mem::take(&mut self.input);
-                let prompt = question.clone();
-                let context = self.history[self.history.len().saturating_sub(3)..].to_vec();
                 self.notice.clear();
-                self.pending = Some((
-                    question,
-                    tokio::spawn(async move { client.ask(&sample, &prompt, &context).await }),
-                ));
+                let request = client.ask(s, &question, &self.history);
+                self.pending = Some((question, tokio::spawn(request)));
             }
             _ => {}
         }
