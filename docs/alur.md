@@ -69,7 +69,14 @@ flowchart LR
     B -->|Ya| C{"AI aktif dan sampel tersedia?"}
     C -->|Tidak| D["Tampilkan petunjuk"]
     C -->|Ya| E["Kirim pertanyaan, metrik tanpa ID dan konteks ke provider"]
-    E --> F["Tampilkan respons di sesi terminal"]
+    E --> G{"Model meminta tool baca?"}
+    G -->|Tidak| F["Tampilkan jawaban"]
+    G -->|Ya| H{"Tool aktif, argumen valid dan anggaran cukup?"}
+    H -->|Ya| I["Baca data mesin pilihan dan batasi ringkasan"]
+    I --> J["Kirim hasil ke model"]
+    H -->|Akses ditolak| J
+    H -->|Batas terlampaui| K["Hentikan permintaan"]
+    J --> G
 ```
 
 ## Analisis AI sesuai permintaan
@@ -87,12 +94,12 @@ flowchart TD
     G -->|Tidak| I["Hapus ID mesin dari metrik"]
     I --> J["Kirim ke provider melalui Rig"]
     J --> K{"Berhasil?"}
-    K -->|Ya| L["Simpan jawaban dan catat penggunaan"]
+    K -->|Ya| L["Catat penggunaan dan cache jawaban tanpa tool"]
     L --> H
     K -->|Tidak| M["Laporkan kegagalan analisis"]
 ```
 
-Monitoring tetap berjalan saat provider gagal. Pertanyaan pengguna ikut dikirim ke provider dan disimpan di cache. Jangan sertakan kredensial. [Pilih provider AI](operasi.md#ai-opsional).
+Monitoring tetap berjalan saat provider gagal. Pertanyaan dikirim ke provider. Jawaban Telegram yang menggunakan tool tidak masuk ke cache. Jangan sertakan kredensial. [Pilih provider AI](operasi.md#ai-opsional).
 
 ## Laporan keamanan opsional
 

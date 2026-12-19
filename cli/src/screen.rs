@@ -277,6 +277,8 @@ fn conversation(f: &mut Frame, r: Rect, ui: &Ui) {
         0,
         if chat.pending.is_some() {
             "Thinking…"
+        } else if chat.client.as_ref().is_some_and(|c| c.tools_enabled()) {
+            "Read-only tools"
         } else if chat.client.is_some() {
             "Ready"
         } else {
@@ -326,7 +328,14 @@ fn conversation(f: &mut Frame, r: Rect, ui: &Ui) {
                 }
                 if area.height >= 14 && area.width >= 40 {
                     lines.push(Line::raw(""));
-                    lines.push(Line::raw("Enter sends your message and metrics.").centered());
+                    lines.push(
+                        Line::raw(if client.tools_enabled() {
+                            "Enter may share monitoring details."
+                        } else {
+                            "Enter sends your message and metrics."
+                        })
+                        .centered(),
+                    );
                 }
             } else {
                 lines.push(Line::raw(""));

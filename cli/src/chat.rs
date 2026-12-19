@@ -92,7 +92,12 @@ impl Chat {
     }
 
     /// Pisahkan karakter yang diketik dari pintasan monitor.
-    pub fn key(&mut self, key: KeyEvent, sample: Option<&Sample>) {
+    pub fn key(
+        &mut self,
+        key: KeyEvent,
+        sample: Option<&Sample>,
+        spikes: &[(i64, monrusy_server::Reading)],
+    ) {
         if self.slash(key.code, sample) {
             return;
         }
@@ -140,7 +145,7 @@ impl Chat {
                 self.local = None;
                 let question = std::mem::take(&mut self.input);
                 self.notice.clear();
-                let request = client.ask(s, &question, &self.history);
+                let request = client.ask_with_spikes(s, &question, &self.history, spikes);
                 self.pending = Some((question, tokio::spawn(request)));
             }
             _ => {}

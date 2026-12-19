@@ -314,12 +314,21 @@ pub struct ProcessInfo {
 
 /// Bandingkan dua pembacaan CPU lalu ambil delapan proses tersibuk.
 pub async fn top_processes() -> Vec<ProcessInfo> {
+    rank_processes(false).await
+}
+
+/// Ambil proses teratas tanpa membaca argumen atau variabel lingkungan.
+pub async fn rank_processes(memory: bool) -> Vec<ProcessInfo> {
     let mut sys = System::new();
     sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
     tokio::time::sleep(Duration::from_millis(350)).await;
     sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
     let mut ps: Vec<_> = sys.processes().values().collect();
-    ps.sort_by(|a, b| b.cpu_usage().total_cmp(&a.cpu_usage()));
+    if memory {
+        ps.sort_by_key(|p| std::cmp::Reverse(p.memory()));
+    } else {
+        ps.sort_by(|a, b| b.cpu_usage().total_cmp(&a.cpu_usage()));
+    }
     ps.into_iter()
         .take(8)
         .map(|p| ProcessInfo {
@@ -334,6 +343,21 @@ pub async fn top_processes() -> Vec<ProcessInfo> {
             mib: p.memory() / 1048576,
         })
         .collect()
+}
+
+/// Izinkan hanya pembacaan log container yang terdaftar.
+pub async fn docker_log_tail(cfg: &DockerConfig, name: &str, id: &str) -> Result<String> {
+    ensure!(
+        cfg.allows(&Action::ContainerLogs {
+            name: name.into(),
+            id: id.into()
+        }),
+        "denied"
+    );
+    #[cfg(feature = "docker")]
+    return docker::manage(cfg.socket_path.as_deref(), name, id, false).await;
+    #[cfg(not(feature = "docker"))]
+    anyhow::bail!("Docker disabled")
 }
 
 /// Jalankan operasi terdaftar dan kembalikan teks untuk pengguna.

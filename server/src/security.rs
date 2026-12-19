@@ -41,7 +41,7 @@ impl View {
         }
     }
 
-    fn summary(&self) -> String {
+    pub(super) fn summary(&self) -> String {
         let critical = self
             .items
             .iter()
@@ -95,7 +95,7 @@ pub(super) fn start(app: Shared, host: String) {
 }
 
 /// Baca satu baris per mesin, hanya ketika diminta.
-async fn read(db: &mut sqlx::SqliteConnection, host: &str) -> Result<View> {
+pub(super) async fn read(db: &mut sqlx::SqliteConnection, host: &str) -> Result<View> {
     let state: Option<(i64, bool, i64, String)> = sqlx::query_as(
         "SELECT checked,complete,interval_hours,findings FROM security_state WHERE host=?",
     )

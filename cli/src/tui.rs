@@ -112,9 +112,11 @@ impl Ui {
                 self.chatting = false;
                 self.solo = false;
             }
-            _ if self.chatting => self
-                .chat
-                .key(k, self.data.samples.last().filter(|_| !self.error)),
+            _ if self.chatting => self.chat.key(
+                k,
+                self.data.samples.last().filter(|_| !self.error),
+                &self.spikes,
+            ),
             Char('/') => {
                 if self.chat.input.is_empty() {
                     self.chat.input.push('/');
@@ -278,7 +280,7 @@ async fn drive(term: &mut ratatui::DefaultTerminal, source: ViewSource, path: &s
     if std::path::Path::new(path).exists() {
         match monrusy_server::TerminalAi::load(path) {
             Ok(Some(client)) => {
-                ui.chat.client = Some(client);
+                ui.chat.client = Some(client.with_source(&source));
                 ui.chat.notice.clear();
             }
             Err(_) => ui.chat.notice = "Check your AI settings and API key.".into(),

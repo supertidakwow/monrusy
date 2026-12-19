@@ -24,6 +24,7 @@ use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 /// Analisis sesuai permintaan dan cache jawaban.
 mod ai;
+mod ai_tools;
 /// Deteksi statistik bersama untuk layanan dan terminal.
 mod anomaly;
 pub use anomaly::{Detector, Reading};
@@ -68,6 +69,10 @@ struct Config {
     services: monrusy_services::Services,
     #[serde(default = "legacy_ai")]
     ai_enabled: bool,
+    #[serde(default)]
+    tools: bool,
+    #[serde(default)]
+    logs: std::collections::BTreeMap<String, std::path::PathBuf>,
     database: String,
     model: String,
     #[serde(default = "ai::local_url")]

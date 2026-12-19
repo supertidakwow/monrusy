@@ -801,3 +801,109 @@ async fn management_target_selection() -> Result<()> {
     assert!(app.take("node0").await?.is_none());
     Ok(())
 }
+
+/// Ollama dapat meminta beberapa ringkasan, tetapi tidak bisa memilih mesin.
+#[tokio::test]
+async fn ollama_read_tools() -> Result<()> {
+    let mut app = fixture().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let cfg = &mut Arc::get_mut(&mut app).unwrap().cfg;
+    cfg.ollama_url = format!("http://{}", listener.local_addr()?);
+    cfg.tools = true;
+    let fake = Router::new().route(
+        "/api/chat",
+        post(|Json(v): Json<serde_json::Value>| async move {
+            let messages = v["messages"].as_array().unwrap();
+            let results: Vec<_> = messages.iter().filter(|m| m["role"] == "tool").collect();
+            let message = if results.is_empty() {
+                let tools = v["tools"].to_string();
+                assert!(
+                    tools.contains("get_containers")
+                        && !tools.contains("get_processes")
+                        && !tools.contains("restart")
+                );
+                assert!(!v.to_string().contains("node0"));
+                json!({"role":"assistant","content":"","tool_calls":[
+                    {"function":{"name":"get_containers","arguments":{}}},
+                    {"function":{"name":"get_memory","arguments":{"host":"node1"}}},
+                    {"function":{"name":"restart","arguments":{}}}
+                ]})
+            } else {
+                assert_eq!(results.len(), 3);
+                assert_eq!(results[0]["tool_name"], "get_containers");
+                assert!(
+                    results[0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("web running")
+                );
+                assert!(!v.to_string().contains("private-worker"));
+                assert_eq!(results[1]["content"], "Invalid arguments");
+                assert_eq!(results[2]["content"], "Not allowed");
+                assert!(v.get("tools").is_none());
+                json!({"role":"assistant","content":"OK"})
+            };
+            Json(
+                json!({"model":"test","created_at":"2025-01-01T00:00:00Z","done":true,
+            "prompt_eval_count":10,"eval_count":5,"message":message}),
+            )
+        }),
+    );
+    let task = tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+    let mut sample = metrics();
+    sample.containers = Some(vec![web_container()]);
+    app.record(&sample, now()).await?;
+    sample.id = "node1".into();
+    sample.containers.as_mut().unwrap()[0].name = "private-worker".into();
+    app.record(&sample, now()).await?;
+    assert_eq!(app.ask("node0", "Check Docker").await?, "OK");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT SUM(tokens) FROM usage")
+            .fetch_one(&app.db)
+            .await?,
+        30
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM tasks")
+            .fetch_one(&app.db)
+            .await?,
+        0
+    );
+    task.abort();
+    Ok(())
+}
+
+/// Verifikasi protokol tool OpenAI dan batas kumulatif tiga panggilan.
+#[tokio::test]
+async fn compatible_tool_budget() -> Result<()> {
+    let mut app = fixture().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let cfg = &mut Arc::get_mut(&mut app).unwrap().cfg;
+    cfg.provider = ai::Provider::Compatible;
+    cfg.api_base_url = Some(format!("http://{}/v1", listener.local_addr()?));
+    cfg.api_key = Some("placeholder".into());
+    cfg.tools = true;
+    let fake=Router::new().route("/v1/chat/completions",post(|Json(v):Json<serde_json::Value>|async move{
+        let n=v["messages"].as_array().unwrap().iter().filter(|m|m["role"]=="tool").count();
+        assert!(n<=3);
+        if n>0 {
+            let last=v["messages"].as_array().unwrap().last().unwrap();
+            assert_eq!(last["tool_call_id"],format!("call-{n}"));
+            assert!(last["content"][0]["text"].as_str().unwrap().contains("93.0%"));
+        }
+        let answer=n==3 && !v["messages"].to_string().contains("overflow");
+        let msg=if answer {json!({"role":"assistant","content":"Done"})} else{
+            json!({"role":"assistant","content":null,"tool_calls":[{"id":format!("call-{}",n+1),"type":"function","function":{"name":"get_memory","arguments":"{}"}}]})
+        };
+        Json(json!({"id":"test","model":"test","created":1,"object":"chat.completion",
+        "choices":[{"index":0,"message":msg,"finish_reason":if answer{"stop"}else{"tool_calls"}}],
+        "usage":{"prompt_tokens":5,"completion_tokens":5,"total_tokens":10}}))
+    }));
+    let task = tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+    app.record(&metrics(), now()).await?;
+    assert_eq!(app.ask("node0", "RAM?").await?, "Done");
+    let error = app.ask("node0", "overflow").await.unwrap_err();
+    assert!(error.to_string().contains("limit exceeded"), "{error}");
+    task.abort();
+    Ok(())
+}

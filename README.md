@@ -52,6 +52,10 @@ Mulai 80 kolom, monitor tampil di kiri dan chat AI di kanan. Di layar sempit, te
 
 Untuk chat, [atur provider AI](docs/operasi.md#ai-opsional) di `monrusy.toml` dan aktifkan `[ai]` dengan `enabled = true`. Tekan `F2`, ketik pertanyaan, lalu tekan `Enter`. Chat mengirim metrik terbaru dan potongan satu pasang pesan sebelumnya. Gunakan `/clear` untuk menghapus riwayat sesi.
 
+### Tool calling AI
+
+Aktifkan `tools = true` di bagian `[ai]` untuk memberi model akses baca ke ringkasan mesin yang dipilih. Coba “Which disk will fill up first?” di TUI atau `/ask Ada lonjakan RAM hari ini?` di Telegram. Maksimal tiga panggilan tool per pertanyaan. Isi mentah log tetap lokal. [Lihat daftar tool, izin, dan biaya token](docs/operasi.md#tool-calling-baca-saja).
+
 ### Monrusy Security
 
 Tekan `8` untuk melihat temuan dari laporan lokal Trivy atau OSV-Scanner. Monrusy memprioritaskan advisory kritis dan kecocokan katalog CISA KEV. Pembuatan laporan tetap dilakukan oleh alat terpisah. Tidak ada panggilan AI saat pemeriksaan atau alert.

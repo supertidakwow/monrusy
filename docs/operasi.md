@@ -66,7 +66,7 @@ worker = 'logs/worker.log'
 
 Jalur relatif dihitung dari direktori file TOML. Pilih hingga 32 file teks biasa dengan nama sumber 1–24 karakter ASCII berupa huruf, angka, titik, garis bawah atau tanda hubung. Selama tab Logs aktif, TUI membaca maksimal 32 KiB terbaru per file setiap detik. TUI menunggu akhir baris, membatasi setiap baris hingga 4096 byte dan menyimpan hingga 100 baris per sumber di memori. File yang tidak dapat dibaca dicoba lagi. Rotasi terdeteksi saat ukuran menyusut atau bagian akhir data lama berubah.
 
-Gunakan `[` dan `]` untuk memilih satu sumber atau semua file. Baris terbaru dari tiap file ditampilkan berselang-seling berdasarkan waktu pembacaan. Gunakan panah vertikal untuk menggulir, panah horizontal untuk membaca baris panjang, dan `Home` untuk kembali ke awal. File dibaca di komputer tempat TUI berjalan, termasuk saat membuka database gateway. Isi log tidak dikirim ke agen lain, Telegram atau AI.
+Gunakan `[` dan `]` untuk memilih satu sumber atau semua file. Baris terbaru dari tiap file ditampilkan berselang-seling berdasarkan waktu pembacaan. Gunakan panah vertikal untuk menggulir, panah horizontal untuk membaca baris panjang, dan `Home` untuk kembali ke awal. File dibaca di komputer tempat TUI berjalan, termasuk saat membuka database gateway. Isi mentah log lokal tidak dikirim ke agen lain, Telegram atau AI. Jika tool calling diaktifkan, AI dapat meminta hitungan pola pada satu sumber lokal.
 
 ### Panel chat
 
@@ -294,7 +294,37 @@ model = "nama-model"
 | openrouter | openai/gpt-4.1-mini | OPENROUTER_API_KEY |
 | custom / compatible | ID dari gateway model | MONRUSY_AI_API_KEY atau nama berakhiran _API_KEY |
 
-Kunci hanya di environment. Rig mengirim metrik tanpa ID host dan pertanyaan pengguna atau jenis insiden saat diminta. Jangan masukkan rahasia dalam pertanyaan. Pertanyaan ikut tersimpan di cache lokal. Endpoint kustom memakai Bearer dan akhiran `/chat/completions`. Gunakan HTTPS kecuali loopback. Tidak ada fallback ke provider lain. Batas keluaran 256 token, konteks Ollama 2.048 token, timeout 90 detik. Cache terpisah per provider, endpoint, model dan insiden atau sampel serta pertanyaan. Penggunaan menghitung respons sukses, termasuk jumlah respons tanpa laporan token. Provider cloud bisa mengenakan biaya.
+Kunci hanya di environment. Rig mengirim metrik tanpa ID host dan pertanyaan pengguna atau jenis insiden saat diminta. Jangan masukkan rahasia dalam pertanyaan. Pertanyaan ikut tersimpan di cache lokal. Endpoint kustom memakai Bearer dan akhiran `/chat/completions`. Gunakan HTTPS kecuali loopback. Tidak ada fallback ke provider lain. Batas keluaran 256 token per respons, konteks Ollama 2.048 token, timeout 90 detik. Cache terpisah per provider, endpoint, model dan insiden atau sampel serta pertanyaan. Penggunaan menghitung respons sukses, termasuk jumlah respons tanpa laporan token. Provider cloud bisa mengenakan biaya.
+
+### Tool calling baca saja
+
+Pilih model yang mendukung function calling. Tambahkan `tools = true` pada bagian `[ai]` yang aktif, lalu mulai ulang Monrusy dan buka kembali TUI. Konfigurasi lama tanpa opsi ini tetap memakai chat biasa. Untuk konfigurasi gateway lama yang menyimpan `model` di tingkat atas, letakkan `tools` di tingkat yang sama.
+
+```toml
+[ai]
+enabled = true
+provider = "ollama"
+model = "qwen2.5:3b"
+tools = true
+```
+
+TUI menampilkan **Read-only tools** saat opsi aktif. Coba “Which disk will fill up first?” atau `/ask Ada lonjakan RAM hari ini?` di Telegram. Model memilih tool saat pengguna bertanya lewat chat, `/ask` atau `/diagnose`. Analisis insiden dengan `/analyze` memakai snapshot saat insiden dibuka. Monitoring, alert, dan menu perintah lokal tetap berjalan tanpa model.
+
+| Tool | Data yang bisa diterima provider |
+| --- | --- |
+| `get_memory` | RAM saat ini di TUI lokal, rata-rata dan puncak hingga 60 sampel di arsip |
+| `get_disk_forecast` | Hingga lima mount, penggunaan, ruang kosong, dan estimasi waktu penuh |
+| `get_containers` | Jumlah container dan hingga lima nama beserta status, restart, exit, CPU dan memori |
+| `get_anomalies` | Hingga lima lonjakan di sesi lokal atau insiden anomali aktif maupun dibuka dalam 24 jam terakhir |
+| `get_incidents` | Hingga lima insiden aktif atau dibuka dalam 24 jam terakhir, hanya dari SQLite |
+| `get_security_summary` | Status laporan, jumlah temuan, Critical dan KEV saat Security aktif |
+| `get_processes` | Hingga lima nama proses, CPU dan RAM tanpa argumen perintah |
+| `get_logs` | Jumlah baris yang memuat error, warn, timeout, denied dan panic pada satu alias `[logs]` |
+| `get_container_logs` | Penghitung yang sama untuk satu container di `[docker].logs_allowed` saat fitur Docker aktif |
+
+**Batas akses.** Model tidak memilih mesin, menjalankan shell, mengubah konfigurasi, atau me-restart layanan. Gateway hanya menawarkan data agen yang tersimpan. Proses dan log tersedia pada standalone dan TUI lokal. Untuk log, sebutkan alias atau nama container secara persis, misalnya “How many errors are in the api log?”. Monrusy menghitung pola secara lokal dari maksimal 50 baris terakhir (16 KiB untuk file, 3.200 karakter untuk Docker). Baris mentah tidak masuk ke prompt. Angka nol hanya berlaku untuk potongan yang terbaca.
+
+**Privasi dan biaya.** Jika diaktifkan, nama proses, nama container, mount dan jenis insiden dapat dikirim ke provider pilihanmu. Gunakan provider tepercaya. Tiap hasil dibatasi sekitar 420 karakter. Satu pertanyaan boleh memakai maksimal tiga panggilan tool secara total, termasuk panggilan paralel, dan hingga empat permintaan model dalam 90 detik. Skema tool dan hasilnya memakai token. Jawaban yang memakai tool tidak disimpan di cache jawaban server. Statistik penggunaan server mencatat tiap respons provider, sedangkan TUI tetap hanya membaca SQLite. Jika model menolak skema tool, gunakan model yang mendukungnya atau atur `tools = false`.
 
 ## Layanan dan pengujian
 

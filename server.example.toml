@@ -9,6 +9,8 @@ provider = "ollama"
 # api_key_env = "GATEWAY_API_KEY"
 ollama_url = "http://127.0.0.1:11434"
 model = "qwen2.5:3b"
+# Izinkan model meminta ringkasan tambahan hanya saat chat.
+tools = false
 
 # Petakan ID mesin ke nama variabel token unik.
 [agents]
